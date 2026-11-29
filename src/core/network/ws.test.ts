@@ -53,14 +53,16 @@ describe('契约金样本（contracts/ws-frames.json，真源在主仓库）', (
 
   it('message 帧字段口径与主仓库一致（useChat 消费的字段逐一核对）', () => {
     const f = parseFrame(JSON.stringify(serverFrames.message))
-    expect(f?.id).toBe(1025)
-    expect(f?.convId).toBe(1)
-    expect((f?.from as { id: number }).id).toBe(7)
-    expect(f?.clientMsgId).toBe('3f2504e0-4f89-11d3-9a0c-0305e82c3301')
-    expect(f?.msgType).toBe('text')
-    expect(f?.createdAt).toBe('2026-11-26T08:00:00Z')
-    expect(f?.replyToId).toBe(42)
-    expect((f?.replyTo as { id: number }).id).toBe(42)
+    expect(f).not.toBeNull()
+    if (!f) return
+    expect(f.id).toBe(1025)
+    expect(f.convId).toBe(1)
+    expect((f.from as { id: number }).id).toBe(7)
+    expect(f.clientMsgId).toBe('3f2504e0-4f89-11d3-9a0c-0305e82c3301')
+    expect(f.msgType).toBe('text')
+    expect(f.createdAt).toBe('2026-11-26T08:00:00Z')
+    expect(f.replyToId).toBe(42)
+    expect((f.replyTo as { id: number }).id).toBe(42)
   })
 
   it('recall / message_update / read / typing 帧字段口径一致', () => {
@@ -84,8 +86,10 @@ describe('契约金样本（contracts/ws-frames.json，真源在主仓库）', (
 
   it('kicked / error 帧语义字段（中文 reason、clientMsgId 定位失败消息）', () => {
     const kicked = parseFrame(JSON.stringify(serverFrames.kicked))
-    expect(typeof kicked?.reason).toBe('string')
-    expect((kicked?.reason as string).length).toBeGreaterThan(0)
+    expect(kicked).not.toBeNull()
+    if (!kicked) return
+    expect(typeof kicked.reason).toBe('string')
+    expect((kicked.reason as string).length).toBeGreaterThan(0)
 
     const error = parseFrame(JSON.stringify(serverFrames.error))
     expect(error?.clientMsgId).toBe(serverFrames.error.clientMsgId)
