@@ -1,6 +1,6 @@
-import { uuid } from '@/core/network/uuid'
 import { onBeforeUnmount, ref } from 'vue'
 
+import { uuid } from '../core/network/uuid'
 import {
   fetchMe,
   listConversations,
