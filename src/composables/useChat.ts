@@ -1,3 +1,4 @@
+import { uuid } from '@/core/network/uuid'
 import { onBeforeUnmount, ref } from 'vue'
 
 import {
@@ -159,7 +160,7 @@ export function useChat(onKicked: (reason: string) => void) {
     const text = content.trim()
     if (!text || activeId.value === null || sending.value) return
     sending.value = true
-    const clientMsgId = crypto.randomUUID()
+    const clientMsgId = uuid()
     const frame: WsFrame = {
       type: 'chat',
       convId: activeId.value,
