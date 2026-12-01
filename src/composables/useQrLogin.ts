@@ -14,6 +14,10 @@ export function useQrLogin(onLoggedIn: () => void) {
   let pollTimer: number | null = null
   let countdownTimer: number | null = null
   let disposed = false
+  /** 每次 start 递增；异步返回后据此丢弃旧一轮（重复点「重新生成」）的结果。 */
+  let runId = 0
+  /** 正在轮询的那一轮 id（<=0 表示空闲），防止同一轮重叠请求，又不阻塞新一轮。 */
+  let pollingRun = 0
 
   function stopTimers() {
     if (pollTimer) window.clearInterval(pollTimer)
@@ -23,10 +27,13 @@ export function useQrLogin(onLoggedIn: () => void) {
   }
 
   async function poll() {
-    if (!ticket || disposed) return
+    if (!ticket || disposed || pollingRun === runId) return
+    const id = runId
+    const current = ticket
+    pollingRun = id
     try {
-      const r = await qrStatus(ticket)
-      if (disposed) return
+      const r = await qrStatus(current)
+      if (disposed || id !== runId) return
       if (r.status === 'confirmed' && r.token) {
         stopTimers()
         await setToken(r.token)
@@ -41,23 +48,27 @@ export function useQrLogin(onLoggedIn: () => void) {
       }
     } catch {
       // 网络抖动不打断轮询，下一次自然重试
+    } finally {
+      if (pollingRun === id) pollingRun = 0
     }
   }
 
   async function start() {
     stopTimers()
+    const id = ++runId
     state.value = 'loading'
     message.value = '正在生成登录二维码…'
     try {
       const r = await qrStart()
-      if (disposed) return
+      if (disposed || id !== runId) return
       ticket = r.token
-      qrImage.value = await QRCode.toDataURL(qrPayload(ticket), {
+      const image = await QRCode.toDataURL(qrPayload(ticket), {
         width: 220,
         margin: 1,
         color: { dark: '#1a1a1a', light: '#ffffff' },
       })
-      if (disposed) return
+      if (disposed || id !== runId) return
+      qrImage.value = image
       state.value = 'ready'
       message.value = '请用手机端扫描二维码并确认登录'
       secondsLeft.value = Math.max(0, Math.ceil((new Date(r.expiresAt).getTime() - Date.now()) / 1000))
@@ -66,7 +77,7 @@ export function useQrLogin(onLoggedIn: () => void) {
       }, 1000)
       pollTimer = window.setInterval(poll, 2500)
     } catch {
-      if (disposed) return
+      if (disposed || id !== runId) return
       state.value = 'error'
       message.value = '无法连接主仓库，请检查服务地址'
     }

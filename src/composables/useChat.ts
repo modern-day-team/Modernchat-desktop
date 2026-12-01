@@ -22,11 +22,12 @@ export function useChat(onKicked: (reason: string) => void) {
   const activeId = ref<number | null>(null)
   const messages = ref<Message[]>([])
   const loading = ref(false)
-  const sending = ref(false)
   /** 引用目标：发送时映射为 replyToId，切会话清空。 */
   const replyTarget = ref<Message | null>(null)
   /** 对方正在输入：userId → 过期时间戳。 */
   const typingUntil = ref<Record<number, number>>({})
+  /** 每人一个过期定时器，续期帧到达时先清掉旧定时器。 */
+  const typingTimers = new Map<number, number>()
   /** 服务端拒绝操作的中文原因（撤回超时/编辑超时等），UI 短暂提示。 */
   const lastError = ref('')
   let errorTimer: number | null = null
@@ -91,12 +92,9 @@ export function useChat(onKicked: (reason: string) => void) {
       case 'typing': {
         const uid = Number(frame.userId)
         if (uid === myId.value || Number(frame.convId) !== activeId.value) break
-        typingUntil.value = { ...typingUntil.value, [uid]: Date.now() + TYPING_EXPIRE }
-        window.setTimeout(() => {
-          const next = { ...typingUntil.value }
-          delete next[uid]
-          typingUntil.value = next
-        }, TYPING_EXPIRE)
+        const until = Date.now() + TYPING_EXPIRE
+        typingUntil.value = { ...typingUntil.value, [uid]: until }
+        scheduleTypingExpiry(uid, until)
         break
       }
       case 'conv_change':
@@ -116,12 +114,41 @@ export function useChat(onKicked: (reason: string) => void) {
     }
   }
 
+  /** typing 过期：只清理自己这一轮写入的状态，续期由新的定时器负责。 */
+  function scheduleTypingExpiry(uid: number, until: number) {
+    const prev = typingTimers.get(uid)
+    if (prev) window.clearTimeout(prev)
+    typingTimers.set(
+      uid,
+      window.setTimeout(() => {
+        typingTimers.delete(uid)
+        const next = { ...typingUntil.value }
+        delete next[uid]
+        typingUntil.value = next
+      }, Math.max(0, until - Date.now())),
+    )
+  }
+
+  let convLoading = false
+  let convReloadQueued = false
   async function loadConversations() {
+    // 单飞 + 尾随刷新：消息/撤回/会话变更常连续触发，合并成一次请求，避免旧响应乱序覆盖。
+    if (convLoading) {
+      convReloadQueued = true
+      return
+    }
+    convLoading = true
     try {
       const list = await listConversations()
       conversations.value = (list ?? []).filter((c) => c.type !== 3)
     } catch {
-      conversations.value = []
+      // 拉取失败保留旧列表，避免网络抖动把侧栏清空
+    } finally {
+      convLoading = false
+      if (convReloadQueued) {
+        convReloadQueued = false
+        void loadConversations()
+      }
     }
   }
 
@@ -131,13 +158,15 @@ export function useChat(onKicked: (reason: string) => void) {
     loading.value = true
     try {
       const r = await listMessages(id, 30)
+      // 快速切会话时旧请求可能后到，不能覆盖当前会话的消息与加载态
+      if (activeId.value !== id) return
       messages.value = r.messages ?? []
       const latest = messages.value[messages.value.length - 1]
       if (latest) void sendRead(id, latest.id)
     } catch {
-      messages.value = []
+      if (activeId.value === id) messages.value = []
     } finally {
-      loading.value = false
+      if (activeId.value === id) loading.value = false
     }
   }
 
@@ -158,8 +187,7 @@ export function useChat(onKicked: (reason: string) => void) {
 
   async function sendText(content: string) {
     const text = content.trim()
-    if (!text || activeId.value === null || sending.value) return
-    sending.value = true
+    if (!text || activeId.value === null) return
     const clientMsgId = uuid()
     const frame: WsFrame = {
       type: 'chat',
@@ -190,7 +218,6 @@ export function useChat(onKicked: (reason: string) => void) {
     })
     replyTarget.value = null
     ws.send(frame)
-    sending.value = false
   }
 
   function recallMessage(id: number) {
@@ -220,6 +247,8 @@ export function useChat(onKicked: (reason: string) => void) {
   onBeforeUnmount(() => {
     if (readTimer) window.clearTimeout(readTimer)
     if (errorTimer) window.clearTimeout(errorTimer)
+    typingTimers.forEach((t) => window.clearTimeout(t))
+    typingTimers.clear()
     ws.disconnect()
   })
 
@@ -229,7 +258,6 @@ export function useChat(onKicked: (reason: string) => void) {
     activeId,
     messages,
     loading,
-    sending,
     replyTarget,
     typingUntil,
     lastError,

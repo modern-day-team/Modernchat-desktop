@@ -104,29 +104,6 @@ export function listMessages(convId: number, limit = 30) {
   )
 }
 
-// ---- 会话管理 ----
-
-export interface UserSession {
-  id: string
-  platform: string
-  clientType: string
-  appVersion: string
-  ip: string
-  createdAt: string
-  lastSeenAt: string
-  current: boolean
-}
-
-export function listSessions() {
-  return request<{ sessions: UserSession[] }>('/me/sessions')
-}
-
-export function revokeSession(id: string) {
-  return request<{ ok: boolean }>(`/me/sessions/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  })
-}
-
 // ---- 版本协商 ----
 
 export interface VersionCheck {

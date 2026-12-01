@@ -10,6 +10,12 @@ const editingId = ref<number | null>(null)
 const editingText = ref('')
 const menuFor = ref<number | null>(null)
 
+/** 主动退出与被踢下线共用的清理流程：清钥匙串令牌并回登录页。 */
+function leave() {
+  void setToken(null)
+  emit('logged-out')
+}
+
 const {
   conversations,
   myId,
@@ -25,10 +31,7 @@ const {
   recallMessage,
   editMessage,
   notifyTyping,
-} = useChat(() => {
-  void setToken(null)
-  emit('logged-out')
-})
+} = useChat(leave)
 
 onMounted(start)
 
@@ -74,11 +77,6 @@ function doRecall(m: Message) {
   recallMessage(m.id)
   menuFor.value = null
 }
-
-function logout() {
-  void setToken(null)
-  emit('logged-out')
-}
 </script>
 
 <template>
@@ -108,7 +106,7 @@ function logout() {
       </div>
       <footer class="chat__foot">
         <span>{{ CLIENT_IDENTITY.clientType }} · {{ CLIENT_IDENTITY.appVersion }}</span>
-        <button type="button" class="chat__link" @click="logout">退出</button>
+        <button type="button" class="chat__link" @click="leave">退出</button>
       </footer>
     </aside>
 
