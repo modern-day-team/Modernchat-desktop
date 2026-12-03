@@ -112,10 +112,13 @@ export class WsClient {
     this.socket = null
   }
 
-  send(frame: WsFrame) {
+  /** 发送一帧；连接未就绪时返回 false（调用方可标失败）。 */
+  send(frame: WsFrame): boolean {
     if (this.socket?.readyState === WebSocket.OPEN) {
       this.socket.send(JSON.stringify(frame))
+      return true
     }
+    return false
   }
 
   disconnect() {

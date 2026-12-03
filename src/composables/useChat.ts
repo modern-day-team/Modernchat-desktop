@@ -1,42 +1,106 @@
-import { onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 
 import { uuid } from '../core/network/uuid'
 import {
+  addFavorite,
+  createGroup,
+  createSingle,
   fetchMe,
   listConversations,
+  listFavorites,
+  listMembers,
   listMessages,
+  listMessagesAfter,
   markRead,
+  removeFavorite,
+  searchMessages,
+  setPrefs,
+  removeConversation as apiRemoveConversation,
   type Conversation,
+  type ConversationMember,
+  type FavoriteItem,
   type Message,
+  type SearchHit,
+  type UserBrief,
   WsClient,
   type WsFrame,
 } from '../core/network'
 
 const TYPING_THROTTLE = 2_000
 const TYPING_EXPIRE = 3_000
+const PAGE_SIZE = 30
+/** 媒体消息预览占位（会话列表与引用块用）。 */
+export const MEDIA_PREVIEWS: Record<string, string> = {
+  image: '[图片]',
+  audio: '[语音]',
+  video: '[视频]',
+  sticker: '[表情]',
+  file: '[文件]',
+  chatcard: '[聊天记录]',
+}
 
-/** 桌面端聊天状态机：会话 / 历史 / 发送 / 已读 / 撤回 / 编辑 / 引用 / typing。 */
+export function previewOf(
+  msgType: string | null | undefined,
+  preview: string | null | undefined,
+): string {
+  if (msgType && MEDIA_PREVIEWS[msgType]) return MEDIA_PREVIEWS[msgType] ?? ''
+  return preview ?? ''
+}
+
+/** 会话列表展示名：群聊取群名，单聊取对方昵称。 */
+export function convTitle(c: Conversation): string {
+  return c.type === 1 ? (c.peer?.nickname ?? c.name ?? '') : (c.name ?? '')
+}
+
+/** 桌面端聊天状态机：会话 / 历史 / 媒体发送 / 已读 / 撤回 / 编辑 / 引用 / 转发 / 收藏 / 搜索。 */
 export function useChat(onKicked: (reason: string) => void) {
   const conversations = ref<Conversation[]>([])
   const myId = ref<number>(0)
   const activeId = ref<number | null>(null)
   const messages = ref<Message[]>([])
   const loading = ref(false)
+  /** 向上翻更早消息：hasMore=false 后不再请求。 */
+  const hasMore = ref(false)
+  const loadingMore = ref(false)
   /** 引用目标：发送时映射为 replyToId，切会话清空。 */
   const replyTarget = ref<Message | null>(null)
   /** 对方正在输入：userId → 过期时间戳。 */
   const typingUntil = ref<Record<number, number>>({})
-  /** 每人一个过期定时器，续期帧到达时先清掉旧定时器。 */
-  const typingTimers = new Map<number, number>()
-  /** 服务端拒绝操作的中文原因（撤回超时/编辑超时等），UI 短暂提示。 */
+  /** 在线状态：userId → online。 */
+  const onlineUsers = ref<Record<number, boolean>>({})
+  /** 群成员缓存（@ 选择与昵称显示）。 */
+  const members = ref<ConversationMember[]>([])
+  /** 每会话未发送草稿（跨会话切换保留）。 */
+  const drafts = ref<Record<number, string>>({})
+  /** 收藏夹。 */
+  const favorites = ref<FavoriteItem[]>([])
+  /** 消息搜索结果。 */
+  const searchHits = ref<SearchHit[]>([])
+  const searching = ref(false)
+  /** 全局错误提示（服务端拒绝原因）。 */
   const lastError = ref('')
   let errorTimer: number | null = null
+  /** 每用户上传中计数（>0 时输入区显示上传状态）。 */
+  const uploadCount = ref(0)
 
   const ws = new WsClient()
   ws.onKicked = onKicked
   ws.onFrame = handleFrame
   ws.onOpen = (reconnected) => {
-    if (reconnected) void loadConversations()
+    if (reconnected) void resync()
+  }
+
+  /** 当前会话对象。 */
+  const activeConv = computed(
+    () => conversations.value.find((c) => c.id === activeId.value) ?? null,
+  )
+
+  function showError(reason: string) {
+    lastError.value = reason
+    if (errorTimer) window.clearTimeout(errorTimer)
+    errorTimer = window.setTimeout(() => {
+      lastError.value = ''
+    }, 4_000)
   }
 
   function handleFrame(frame: WsFrame) {
@@ -52,12 +116,18 @@ export function useChat(onKicked: (reason: string) => void) {
           createdAt: String(frame.createdAt ?? ''),
           replyToId: typeof frame.replyToId === 'number' ? frame.replyToId : undefined,
           replyTo: frame.replyTo as Message['replyTo'],
+          mentions: Array.isArray(frame.mentions) ? (frame.mentions as number[]) : undefined,
+          forwarded: frame.forwarded === true,
         }
         const idx = messages.value.findIndex((m) => m.pending && m.clientMsgId === msg.clientMsgId)
         if (idx >= 0) messages.value.splice(idx, 1, msg)
-        else if (msg.conversationId === activeId.value) {
+        else if (msg.conversationId === activeId.value && !messages.value.some((m) => m.id === msg.id)) {
           messages.value.push(msg)
           void sendRead(activeId.value!, msg.id)
+        }
+        // 收到自己其它端发的消息时补充送达确认
+        if (msg.senderId === myId.value && msg.conversationId === activeId.value && msg.id > 0) {
+          ws.send({ type: 'delivered', messageId: msg.id })
         }
         void loadConversations()
         break
@@ -67,7 +137,8 @@ export function useChat(onKicked: (reason: string) => void) {
         const target = messages.value.find((m) => m.id === id)
         if (target) {
           target.isRecalled = true
-          target.recalledAt = typeof frame.recalledAt === 'string' ? frame.recalledAt : new Date().toISOString()
+          target.recalledAt =
+            typeof frame.recalledAt === 'string' ? frame.recalledAt : new Date().toISOString()
         }
         void loadConversations()
         break
@@ -76,16 +147,40 @@ export function useChat(onKicked: (reason: string) => void) {
         const target = messages.value.find((m) => m.id === Number(frame.id))
         if (target) {
           target.content = String(frame.content ?? '')
-          target.editedAt = typeof frame.editedAt === 'string' ? frame.editedAt : new Date().toISOString()
+          target.editedAt =
+            typeof frame.editedAt === 'string' ? frame.editedAt : new Date().toISOString()
         }
+        break
+      }
+      case 'reaction': {
+        applyReaction(
+          Number(frame.messageId),
+          String(frame.emoji ?? ''),
+          String(frame.action ?? 'set'),
+          Number(frame.userId ?? 0),
+          typeof frame.before === 'string' ? frame.before : undefined,
+        )
+        break
+      }
+      case 'message_admin_deleted': {
+        const id = Number(frame.messageId)
+        messages.value = messages.value.filter((m) => m.id !== id)
+        break
+      }
+      case 'message_delivered': {
+        // 单聊：对方已收到（对发送者是即时反馈；桌面端气泡显示「已送达」）
+        const target = messages.value.find((m) => m.id === Number(frame.messageId))
+        if (target) target.deliveredAt = new Date().toISOString()
         break
       }
       case 'read': {
         if (Number(frame.userId) !== myId.value) break
         const upTo = Number(frame.upToId)
-        const c = conversations.value.find((x) => x.id === Number(frame.convId))
-        if (c) conversations.value = conversations.value.map((x) =>
-          x.id === c.id ? { ...x, unreadCount: upTo >= (x.lastMessageId ?? 0) ? 0 : x.unreadCount } : x,
+        const convId = Number(frame.convId)
+        conversations.value = conversations.value.map((x) =>
+          x.id === convId
+            ? { ...x, unreadCount: upTo >= (x.lastMessageId ?? 0) ? 0 : x.unreadCount }
+            : x,
         )
         break
       }
@@ -97,6 +192,20 @@ export function useChat(onKicked: (reason: string) => void) {
         scheduleTypingExpiry(uid, until)
         break
       }
+      case 'presence': {
+        const uid = Number(frame.userId)
+        if (uid > 0) onlineUsers.value = { ...onlineUsers.value, [uid]: frame.online === true }
+        break
+      }
+      case 'user_change': {
+        // 昵称/头像变更：就地更新会话列表里的 peer 资料，避免全量刷新
+        const uid = Number(frame.userId)
+        const nickname = String(frame.nickname ?? '')
+        conversations.value = conversations.value.map((c) =>
+          c.peer && c.peer.id === uid ? { ...c, peer: { ...c.peer, nickname } } : c,
+        )
+        break
+      }
       case 'conv_change':
         void loadConversations()
         break
@@ -106,15 +215,41 @@ export function useChat(onKicked: (reason: string) => void) {
           const idx = messages.value.findIndex((m) => m.clientMsgId === frame.clientMsgId)
           if (idx >= 0) messages.value[idx] = { ...messages.value[idx], failed: true }
         }
-        lastError.value = reason
-        if (errorTimer) window.clearTimeout(errorTimer)
-        errorTimer = window.setTimeout(() => { lastError.value = '' }, 4_000)
+        showError(reason)
         break
       }
     }
   }
 
+  /** 表情回应增量：维护 reactions 聚合数组（与主仓库口径一致：每人一个表情）。 */
+  function applyReaction(
+    messageId: number,
+    emoji: string,
+    action: string,
+    userId: number,
+    before?: string,
+  ) {
+    const target = messages.value.find((m) => m.id === messageId)
+    if (!target || !emoji) return
+    const list = [...(target.reactions ?? [])]
+    const mine = userId === myId.value
+    // 移除旧表情的计数
+    if (before) {
+      const i = list.findIndex((r) => r.emoji === before)
+      if (i >= 0) {
+        list[i] = { ...list[i], count: list[i].count - 1, mine: mine ? false : list[i].mine }
+      }
+    }
+    if (action === 'set') {
+      const i = list.findIndex((r) => r.emoji === emoji)
+      if (i >= 0) list[i] = { ...list[i], count: list[i].count + 1, mine: list[i].mine || mine }
+      else list.push({ emoji, count: 1, mine })
+    }
+    target.reactions = list.filter((r) => r.count > 0)
+  }
+
   /** typing 过期：只清理自己这一轮写入的状态，续期由新的定时器负责。 */
+  const typingTimers = new Map<number, number>()
   function scheduleTypingExpiry(uid: number, until: number) {
     const prev = typingTimers.get(uid)
     if (prev) window.clearTimeout(prev)
@@ -152,21 +287,70 @@ export function useChat(onKicked: (reason: string) => void) {
     }
   }
 
+  /** 重连后补数据：会话列表 + 当前会话增量消息。 */
+  async function resync() {
+    void loadConversations()
+    const convId = activeId.value
+    if (convId === null) return
+    const latest = messages.value[messages.value.length - 1]
+    if (!latest || latest.id <= 0) return
+    try {
+      const r = await listMessagesAfter(convId, latest.id)
+      const fresh = (r.messages ?? []).filter((m) => !messages.value.some((x) => x.id === m.id))
+      if (convId === activeId.value && fresh.length) {
+        messages.value = [...messages.value, ...fresh]
+        const last = fresh[fresh.length - 1]
+        if (last) void sendRead(convId, last.id)
+      }
+    } catch {
+      // 增量补齐失败保持现状，下一轮心跳后重试
+    }
+  }
+
   async function openConversation(id: number) {
     activeId.value = id
     replyTarget.value = null
+    searchHits.value = []
     loading.value = true
+    hasMore.value = false
+    messages.value = []
+    members.value = []
     try {
-      const r = await listMessages(id, 30)
+      const [r, mems] = await Promise.all([
+        listMessages(id, undefined, PAGE_SIZE),
+        listMembers(id).catch(() => [] as ConversationMember[]),
+      ])
       // 快速切会话时旧请求可能后到，不能覆盖当前会话的消息与加载态
       if (activeId.value !== id) return
       messages.value = r.messages ?? []
+      members.value = mems ?? []
+      hasMore.value = r.hasMore
       const latest = messages.value[messages.value.length - 1]
       if (latest) void sendRead(id, latest.id)
     } catch {
       if (activeId.value === id) messages.value = []
     } finally {
       if (activeId.value === id) loading.value = false
+    }
+  }
+
+  /** 向上加载更早消息（返回新插入条数，供滚动定位）。 */
+  async function loadMore(): Promise<number> {
+    const convId = activeId.value
+    const oldest = messages.value[0]
+    if (convId === null || !hasMore.value || loadingMore.value || !oldest || oldest.id <= 0) return 0
+    loadingMore.value = true
+    try {
+      const r = await listMessages(convId, oldest.id, PAGE_SIZE)
+      if (activeId.value !== convId) return 0
+      const older = (r.messages ?? []).filter((m) => !messages.value.some((x) => x.id === m.id))
+      messages.value = [...older, ...messages.value]
+      hasMore.value = r.hasMore
+      return older.length
+    } catch {
+      return 0
+    } finally {
+      loadingMore.value = false
     }
   }
 
@@ -185,39 +369,101 @@ export function useChat(onKicked: (reason: string) => void) {
     }, 300)
   }
 
-  async function sendText(content: string) {
-    const text = content.trim()
-    if (!text || activeId.value === null) return
+  /** 乐观插入一条消息（文本/媒体共用），返回是否已发出。 */
+  function pushAndSend(
+    convId: number,
+    msgType: string,
+    content: string,
+    extra?: { replyToId?: number; mentions?: number[]; forwarded?: boolean },
+  ): boolean {
     const clientMsgId = uuid()
     const frame: WsFrame = {
       type: 'chat',
-      convId: activeId.value,
+      convId,
       clientMsgId,
-      content: text,
-      msgType: 'text',
+      content,
+      msgType,
     }
-    if (replyTarget.value) frame.replyToId = replyTarget.value.id
+    if (extra?.replyToId) frame.replyToId = extra.replyToId
+    if (extra?.mentions?.length) frame.mentions = extra.mentions
+    if (extra?.forwarded) frame.forwarded = true
     messages.value.push({
       id: 0,
-      conversationId: activeId.value,
+      conversationId: convId,
       senderId: myId.value,
       clientMsgId,
-      msgType: 'text',
-      content: text,
+      msgType,
+      content,
       createdAt: new Date().toISOString(),
-      replyToId: replyTarget.value?.id,
-      replyTo: replyTarget.value ? {
-        id: replyTarget.value.id,
-        senderId: replyTarget.value.senderId,
-        senderNickname: '',
-        msgType: replyTarget.value.msgType,
-        content: replyTarget.value.content,
-        isRecalled: !!replyTarget.value.isRecalled,
-      } : undefined,
+      replyToId: extra?.replyToId,
+      replyTo: replyTarget.value
+        ? {
+            id: replyTarget.value.id,
+            senderId: replyTarget.value.senderId,
+            senderNickname: '',
+            msgType: replyTarget.value.msgType,
+            content: replyTarget.value.content,
+            isRecalled: !!replyTarget.value.isRecalled,
+          }
+        : undefined,
+      mentions: extra?.mentions,
+      forwarded: extra?.forwarded,
       pending: true,
     })
+    return ws.send(frame)
+  }
+
+  function sendText(content: string) {
+    const text = content.trim()
+    if (!text || activeId.value === null) return
+    if (!pushAndSend(activeId.value, 'text', text)) {
+      showError('连接已断开，请稍后重试')
+      return
+    }
     replyTarget.value = null
-    ws.send(frame)
+  }
+
+  /** 群聊 @ 提及发送：sendText 的带提及版本。 */
+  function sendWithMentions(content: string, mentionIds: number[]) {
+    const text = content.trim()
+    if (!text || activeId.value === null) return
+    if (!pushAndSend(activeId.value, 'text', text, { mentions: mentionIds })) {
+      showError('连接已断开，请稍后重试')
+      return
+    }
+    replyTarget.value = null
+  }
+
+  /** 发送媒体消息（content 为上传接口返回的站内地址）。 */
+  function sendMedia(
+    convId: number,
+    msgType: 'image' | 'audio' | 'sticker' | 'video' | 'file',
+    url: string,
+  ) {
+    if (!url || convId !== activeId.value) return
+    if (!pushAndSend(convId, msgType, url)) showError('连接已断开，请稍后重试')
+    replyTarget.value = null
+  }
+
+  /** 重发失败的消息（保留原 clientMsgId，服务端幂等）。 */
+  function resend(msg: Message) {
+    if (!msg.clientMsgId || msg.id > 0) return
+    msg.pending = true
+    msg.failed = false
+    const sent = ws.send({
+      type: 'chat',
+      convId: msg.conversationId,
+      clientMsgId: msg.clientMsgId,
+      content: msg.content,
+      msgType: msg.msgType,
+      forwarded: msg.forwarded,
+      replyToId: msg.replyToId ?? undefined,
+      mentions: msg.mentions?.length ? msg.mentions : undefined,
+    })
+    if (!sent) {
+      msg.pending = false
+      msg.failed = true
+    }
   }
 
   function recallMessage(id: number) {
@@ -227,6 +473,172 @@ export function useChat(onKicked: (reason: string) => void) {
   function editMessage(id: number, content: string) {
     const text = content.trim()
     if (id > 0 && text) ws.send({ type: 'edit', messageId: id, content: text })
+  }
+
+  function toggleReaction(messageId: number, emoji: string) {
+    const target = messages.value.find((m) => m.id === messageId)
+    if (!target) return
+    const mine = (target.reactions ?? []).some((r) => r.mine && r.emoji === emoji)
+    ws.send({ type: 'reaction', messageId, emoji, action: mine ? 'remove' : 'set' })
+  }
+
+  /** 转发消息到目标会话（照搬 content+msgType，打 forwarded 标记）。 */
+  function forwardMessage(targetConvId: number, m: Message): boolean {
+    if (!m.content || m.isRecalled || targetConvId === m.conversationId) return false
+    const clientMsgId = uuid()
+    return ws.send({
+      type: 'chat',
+      convId: targetConvId,
+      clientMsgId,
+      content: m.content,
+      msgType: m.msgType,
+      forwarded: true,
+    })
+  }
+
+  // ---- 收藏 ----
+
+  async function loadFavorites() {
+    try {
+      favorites.value = await listFavorites()
+    } catch {
+      // 保留旧列表
+    }
+  }
+
+  async function toggleFavorite(m: Message) {
+    if (m.id <= 0) return
+    const favorited = favorites.value.some((f) => f.messageId === m.id)
+    try {
+      if (favorited) {
+        await removeFavorite(m.id)
+        favorites.value = favorites.value.filter((f) => f.messageId !== m.id)
+      } else {
+        await addFavorite(m.id)
+        void loadFavorites()
+      }
+    } catch (err) {
+      showError(err instanceof Error ? err.message : '操作失败')
+    }
+  }
+
+  function isFavorited(messageId: number): boolean {
+    return favorites.value.some((f) => f.messageId === messageId)
+  }
+
+  // ---- 搜索 ----
+
+  async function runSearch(kw: string, convId?: number) {
+    const key = kw.trim()
+    if (!key) {
+      searchHits.value = []
+      return
+    }
+    searching.value = true
+    try {
+      searchHits.value = await searchMessages(key, convId)
+    } catch (err) {
+      searchHits.value = []
+      showError(err instanceof Error ? err.message : '搜索失败')
+    } finally {
+      searching.value = false
+    }
+  }
+
+  // ---- 会话操作 ----
+
+  async function togglePinned(c: Conversation) {
+    try {
+      const r = await setPrefs(c.id, { pinned: !c.pinned })
+      conversations.value = conversations.value.map((x) =>
+        x.id === c.id ? { ...x, pinned: r.pinned } : x,
+      )
+    } catch (err) {
+      showError(err instanceof Error ? err.message : '操作失败')
+    }
+  }
+
+  async function toggleMuted(c: Conversation) {
+    try {
+      const r = await setPrefs(c.id, { muted: !c.muted })
+      conversations.value = conversations.value.map((x) =>
+        x.id === c.id ? { ...x, muted: r.muted } : x,
+      )
+    } catch (err) {
+      showError(err instanceof Error ? err.message : '操作失败')
+    }
+  }
+
+  async function removeConv(c: Conversation) {
+    try {
+      await apiRemoveConversation(c.id)
+      if (activeId.value === c.id) {
+        activeId.value = null
+        messages.value = []
+      }
+      void loadConversations()
+    } catch (err) {
+      showError(err instanceof Error ? err.message : '操作失败')
+    }
+  }
+
+  /** 新建单聊（好友 id）；成功后刷新列表并打开。 */
+  async function startSingle(user: UserBrief): Promise<boolean> {
+    try {
+      const conv = await createSingle(user.id)
+      void loadConversations()
+      void openConversation(conv.id)
+      return true
+    } catch (err) {
+      showError(err instanceof Error ? err.message : '创建会话失败')
+      return false
+    }
+  }
+
+  /** 新建群聊（名称；后续用邀请能力拉人）。 */
+  async function startGroup(name: string): Promise<boolean> {
+    const trimmed = name.trim()
+    if (!trimmed) return false
+    try {
+      const conv = await createGroup(trimmed)
+      void loadConversations()
+      void openConversation(conv.id)
+      return true
+    } catch (err) {
+      showError(err instanceof Error ? err.message : '建群失败')
+      return false
+    }
+  }
+
+  // ---- 草稿 ----
+
+  function draftOf(convId: number | null): string {
+    return convId === null ? '' : (drafts.value[convId] ?? '')
+  }
+
+  function saveDraft(convId: number | null, text: string) {
+    if (convId === null) return
+    if (text) drafts.value = { ...drafts.value, [convId]: text }
+    else {
+      const next = { ...drafts.value }
+      delete next[convId]
+      drafts.value = next
+    }
+  }
+
+  // ---- 在线状态 / 成员 ----
+
+  function isOnline(userId: number): boolean {
+    return onlineUsers.value[userId] === true
+  }
+
+  function memberNickname(userId: number): string {
+    if (userId === myId.value) return '我'
+    const m = members.value.find((x) => x.userId === userId)
+    if (m) return m.user.nickname
+    const conv = activeConv.value
+    if (conv?.peer?.id === userId) return conv.peer.nickname
+    return ''
   }
 
   let lastTyping = 0
@@ -239,8 +651,11 @@ export function useChat(onKicked: (reason: string) => void) {
   }
 
   function start() {
-    void fetchMe().then((me) => { myId.value = me.id }).catch(() => undefined)
+    void fetchMe().then((me) => {
+      myId.value = me.id
+    }).catch(() => undefined)
     void loadConversations()
+    void loadFavorites()
     ws.connect()
   }
 
@@ -256,16 +671,44 @@ export function useChat(onKicked: (reason: string) => void) {
     conversations,
     myId,
     activeId,
+    activeConv,
     messages,
     loading,
+    loadingMore,
+    hasMore,
     replyTarget,
     typingUntil,
+    onlineUsers,
+    members,
+    favorites,
+    searchHits,
+    searching,
     lastError,
+    uploadCount,
     start,
     openConversation,
+    loadMore,
     sendText,
+    sendWithMentions,
+    sendMedia,
+    resend,
     recallMessage,
     editMessage,
+    toggleReaction,
+    forwardMessage,
+    loadFavorites,
+    toggleFavorite,
+    isFavorited,
+    runSearch,
+    togglePinned,
+    toggleMuted,
+    removeConv,
+    startSingle,
+    startGroup,
+    draftOf,
+    saveDraft,
+    isOnline,
+    memberNickname,
     notifyTyping,
   }
 }

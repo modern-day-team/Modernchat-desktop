@@ -2,6 +2,15 @@
 
 ## [未发布]
 
+- feat(media)：补齐图片 / 语音 / 视频消息全链路——`POST /upload?kind=` 上传（`http.upload` multipart）、图片发送前 canvas 压缩（最大边 1600 / webp，与主仓库同口径）、`MediaRecorder` 语音录制（60s 上限、过短拒绝）、气泡按 msgType 分支渲染（图片点击灯箱预览、语音原生控件、视频内联播放、文件点击下载）、乐观消息与 `clientMsgId` 重发
+- feat(attach)：新增 `mcattach://` 自定义协议（Rust `attach.rs`）——WebView 里 `<img>/<audio>` 无法带 Bearer 且与主站不同源拿不到 cookie，由 Rust 侧取钥匙串 token 代取 `/uploads/**` 回给页面；只放行站内附件路径、拒绝 `..` 穿越；CSP 放行 `mcattach:` 与 `http://mcattach.localhost`；纯浏览器 dev 回退 fetch(Bearer)→blob 缓存
+- feat(chat)：会话列表全面升级——置顶/未读/单聊/群聊/归档五档筛选、右键菜单（置顶/免打扰/归档/从列表移除）、头像+最后时间+媒体占位预览、未读红点（免打扰灰点、@我高亮）；消息操作补齐复制/收藏/转发/表情回应（服务端 reaction 帧聚合计数）、群聊 @ 提及（输入 @ 弹成员候选）、群成员昵称缓存、单聊送达状态、在线状态（presence 帧）、`message_admin_deleted` 移除、重连增量补齐（`afterId` 游标）、向上翻页（保持视觉位置）、每会话草稿保留
+- feat(ui)：组件层重构——`ConvList` / `MessageBubble` / `ChatComposer` / `ChatAvatar` / `ImageLightbox` / `ForwardDialog` / `SearchPanel` / `FavoritesDrawer` / `NewChatDialog`（单聊/建群入口）；消息搜索面板（会话内/全局，点击结果跳会话）；收藏夹抽屉；样式全部走 `--mc-*` 令牌，动效尊重 `prefers-reduced-motion`
+- test：`useChat` 新增 message 去重、reaction 聚合两用例（15/15）；`WsClient.send` 返回是否发出（乐观失败标记依赖）
+- chore(rust)：依赖新增 `reqwest`（blocking + rustls）；`lib.rs` 注册 mcattach 协议与 `set_attach_root` 命令（主站地址单一配置源在前端 `config.ts`，启动时注入）
+
+## [未发布-契约]
+
 - feat(契约)：接入主仓库跨端契约金样本——`contracts/ws-frames.json` 为 Modernchat-new `contracts/` 的同步副本，`ws.test.ts` 新增金样本驱动的回归测试（服务端全帧解析口径、message/recall/update/read/typing 字段逐一核对、上行帧键集合不超契约）；CI 新增 `scripts/check-contracts.mjs` 指纹校验（LF 归一化 SHA-256，跨平台确定），副本被手改而指纹未更新会挂 CI。同步流程见 `contracts/README.md`，契约总览见主仓库 `docs/项目组架构与集成.md`
 - docs：修正 README 中“脚手架示例页/仅完成骨架”的过时描述，使其与已实现的聊天闭环一致
 - feat(release)：新增签名发布工作流（`v*` tag / 手动触发）——Android 由 GitHub Secrets 生成正式 key.properties 并验签；iOS 导入分发证书与 provisioning profile 生成签名 IPA；Windows 用 PFX 签 MSI/NSIS，macOS 用 Developer ID 签名并公证 DMG；缺任一签名 Secret 即失败，不回退 unsigned 包

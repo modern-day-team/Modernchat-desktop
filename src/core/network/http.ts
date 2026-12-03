@@ -41,17 +41,47 @@ export class ApiError extends Error {
 export async function request<T = unknown>(
   path: string,
   init: RequestInit = {},
+  query?: Record<string, string | undefined>,
+  body?: unknown,
 ): Promise<T> {
+  let url = `${API_BASE}/api${path}`
+  if (query) {
+    const q = new URLSearchParams()
+    Object.entries(query).forEach(([k, v]) => {
+      if (v !== undefined && v !== '') q.set(k, v)
+    })
+    const qs = q.toString()
+    if (qs) url += `?${qs}`
+  }
   const headers = new Headers(init.headers)
-  headers.set('Content-Type', 'application/json')
+  const payload = body === undefined ? init.body : JSON.stringify(body)
+  if (!payload || typeof payload === 'string') headers.set('Content-Type', 'application/json')
   Object.entries(CLIENT_HEADERS).forEach(([k, v]) => headers.set(k, v))
   if (token) headers.set('Authorization', `Bearer ${token}`)
 
-  const res = await fetch(`${API_BASE}/api${path}`, { ...init, headers })
+  const res = await fetch(url, { ...init, body: payload, headers })
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>
   if (!res.ok) {
     if (res.status === 401) setToken(null)
     const msg = typeof data.error === 'string' ? data.error : '请求失败'
+    throw new ApiError(msg, res.status)
+  }
+  return data as T
+}
+
+/** 媒体上传：multipart 交给运行时补 boundary，不手动设 Content-Type。 */
+export async function upload<T = unknown>(path: string, file: File | Blob, filename = 'file'): Promise<T> {
+  const form = new FormData()
+  form.append('file', file, filename)
+  const headers = new Headers()
+  Object.entries(CLIENT_HEADERS).forEach(([k, v]) => headers.set(k, v))
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+
+  const res = await fetch(`${API_BASE}/api${path}`, { method: 'POST', body: form, headers })
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>
+  if (!res.ok) {
+    if (res.status === 401) setToken(null)
+    const msg = typeof data.error === 'string' ? data.error : '上传失败'
     throw new ApiError(msg, res.status)
   }
   return data as T

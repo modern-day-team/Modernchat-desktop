@@ -1,14 +1,29 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 
 import { useChat } from '../composables/useChat'
-import { CLIENT_IDENTITY, currentToken, setToken, type Message } from '../core/network'
+import {
+  initAttachmentProxy,
+  inviteConversation,
+  listFriends,
+  setPrefs,
+  setToken,
+  type Conversation,
+  type Message,
+  type UserBrief,
+} from '../core/network'
+import { uploadMedia } from '../core/network'
+import Avatar from './chat/ChatAvatar.vue'
+import Composer from './chat/ChatComposer.vue'
+import ConvList from './chat/ConvList.vue'
+import FavoritesDrawer from './chat/FavoritesDrawer.vue'
+import ForwardDialog from './chat/ForwardDialog.vue'
+import ImageLightbox from './chat/ImageLightbox.vue'
+import MessageBubble from './chat/MessageBubble.vue'
+import NewChatDialog from './chat/NewChatDialog.vue'
+import SearchPanel from './chat/SearchPanel.vue'
 
 const emit = defineEmits<{ (e: 'logged-out'): void }>()
-const draft = ref('')
-const editingId = ref<number | null>(null)
-const editingText = ref('')
-const menuFor = ref<number | null>(null)
 
 /** 主动退出与被踢下线共用的清理流程：清钥匙串令牌并回登录页。 */
 function leave() {
@@ -16,55 +31,144 @@ function leave() {
   emit('logged-out')
 }
 
+const chat = useChat(leave)
 const {
   conversations,
   myId,
   activeId,
+  activeConv,
   messages,
   loading,
+  loadingMore,
+  hasMore,
   replyTarget,
   typingUntil,
+  members,
+  favorites,
+  searchHits,
+  searching,
   lastError,
+  uploadCount,
   start,
   openConversation,
+  loadMore,
   sendText,
+  sendWithMentions,
+  sendMedia,
+  resend,
   recallMessage,
   editMessage,
+  toggleReaction,
+  forwardMessage,
+  toggleFavorite,
+  isFavorited,
+  runSearch,
+  togglePinned,
+  toggleMuted,
+  removeConv,
+  startSingle,
+  startGroup,
+  draftOf,
+  saveDraft,
+  memberNickname,
   notifyTyping,
-} = useChat(leave)
+} = chat
 
-onMounted(start)
+// ---- 弹层状态 ----
+const showNewChat = ref(false)
+const showSearch = ref(false)
+const showFavorites = ref(false)
+const forwardTarget = ref<Message | null>(null)
+const previewSrc = ref<string | null>(null)
+const friends = ref<{ id: number; friend: UserBrief }[]>([])
+const editingId = ref<number | null>(null)
+const editingText = ref('')
+const scroller = ref<HTMLElement | null>(null)
+
+onMounted(() => {
+  void initAttachmentProxy()
+  start()
+  void listFriends().then((list) => {
+    friends.value = list ?? []
+  }).catch(() => undefined)
+})
+
+/** 消息区滚动： stayedBottom 时常驻底部；向上翻页时保持视觉位置。 */
+async function scrollBottom() {
+  await nextTick()
+  const el = scroller.value
+  if (el) el.scrollTop = el.scrollHeight
+}
+
+watch(
+  () => [activeId.value, messages.value.length],
+  ([newId], [oldId]) => {
+    // 切会话：滚到底；同会话新消息：若本来看着底部就跟随
+    if (newId !== oldId) void scrollBottom()
+    else {
+      const el = scroller.value
+      if (!el) return
+      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 120
+      if (nearBottom) void scrollBottom()
+    }
+  },
+)
 
 const typingNames = computed(() =>
   Object.entries(typingUntil.value)
     .filter(([, until]) => until > Date.now())
-    .map(([uid]) => `用户 ${uid}`),
+    .map(([uid]) => memberNickname(Number(uid)) || `用户 ${uid}`),
 )
 
-function send() {
-  const text = draft.value
-  if (!text.trim()) return
-  void sendText(text)
-  draft.value = ''
+const activeTitle = computed(() => {
+  const c = activeConv.value
+  if (!c) return ''
+  return c.type === 1 ? (c.peer?.nickname ?? c.name ?? `会话 ${c.id}`) : (c.name ?? `会话 ${c.id}`)
+})
+
+/** 群聊里 @ 提及是否包含我。 */
+function mentionsMe(m: Message): boolean {
+  const c = activeConv.value
+  if (!c || c.type !== 2) return false
+  return (m.mentions ?? []).includes(myId.value)
 }
 
-function onDraftInput() {
-  notifyTyping()
+// ---- 输入与发送 ----
+function onSend(text: string, mentionIds: number[]) {
+  if (activeId.value === null) return
+  if (editingId.value !== null) {
+    editMessage(editingId.value, text)
+    editingId.value = null
+    return
+  }
+  // 群聊里选了 @ 成员走提及发送；正文被删的 @ 已在 Composer 过滤
+  if (mentionIds.length) sendWithMentions(text, mentionIds)
+  else sendText(text)
 }
 
-function displayName(c: { id: number; name: string; peer?: { nickname: string } }) {
-  return c.peer?.nickname || c.name || `会话 ${c.id}`
+function onMedia(msgType: 'image' | 'audio', blob: Blob, filename: string) {
+  if (activeId.value === null) return
+  uploadCount.value += 1
+  const kind = msgType
+  uploadMedia(kind, blob, filename)
+    .then((r) => {
+      sendMedia(activeId.value!, msgType, r.url)
+    })
+    .catch((err: unknown) => {
+      lastError.value = err instanceof Error ? err.message : '上传失败'
+      window.setTimeout(() => {
+        lastError.value = ''
+      }, 4000)
+    })
+    .finally(() => {
+      uploadCount.value -= 1
+    })
 }
 
-function quote(m: Message) {
-  replyTarget.value = m
-  menuFor.value = null
-}
-
+// ---- 消息菜单动作 ----
 function beginEdit(m: Message) {
   editingId.value = m.id
   editingText.value = m.content
-  menuFor.value = null
 }
 
 function commitEdit() {
@@ -73,189 +177,199 @@ function commitEdit() {
   editingId.value = null
 }
 
-function doRecall(m: Message) {
-  recallMessage(m.id)
-  menuFor.value = null
+function openPreview(m: Message) {
+  previewSrc.value = m.content
+}
+
+// ---- 会话列表动作 ----
+async function onToggleArchive(c: Conversation) {
+  // 归档与置顶/免打扰同一 prefs 接口，只影响自己的收件箱
+  try {
+    await setPrefs(c.id, { archived: !c.archived })
+    conversations.value = conversations.value.map((x) =>
+      x.id === c.id ? { ...x, archived: !c.archived } : x,
+    )
+  } catch (err) {
+    lastError.value = err instanceof Error ? err.message : '操作失败'
+    window.setTimeout(() => {
+      lastError.value = ''
+    }, 4000)
+  }
+}
+
+async function onInvite(convId: number, userIds: number[]) {
+  try {
+    await inviteConversation(convId, userIds)
+    showNewChat.value = false
+    void openConversation(convId)
+  } catch (err) {
+    lastError.value = err instanceof Error ? err.message : '邀请失败'
+    window.setTimeout(() => {
+      lastError.value = ''
+    }, 4000)
+  }
+}
+
+function onOpenConv(convId: number) {
+  showSearch.value = false
+  showFavorites.value = false
+  void openConversation(convId)
+}
+
+function onGlobalSearch(kw: string) {
+  void runSearch(kw)
+}
+
+function jumpToHit(convId: number) {
+  onOpenConv(convId)
+}
+
+// ---- 向上翻页：保持视觉位置 ----
+async function onScrollTop() {
+  const el = scroller.value
+  if (!el || el.scrollTop > 60 || !hasMore.value) return
+  const prevHeight = el.scrollHeight
+  const inserted = await loadMore()
+  if (inserted > 0) {
+    await nextTick()
+    el.scrollTop = el.scrollHeight - prevHeight + el.scrollTop
+  }
 }
 </script>
 
 <template>
   <div class="chat">
-    <aside class="chat__sidebar">
-      <header class="chat__brand">
-        <strong>ModernChat</strong>
-        <span class="chat__who">{{ currentToken() ? '已登录' : '' }}</span>
-      </header>
-      <p class="chat__label">会话</p>
-      <div class="chat__list">
-        <button
-          v-for="c in conversations"
-          :key="c.id"
-          type="button"
-          class="chat__item"
-          :class="{ 'is-active': c.id === activeId }"
-          @click="openConversation(c.id)"
-        >
-          <span class="chat__item-name">
-            {{ displayName(c) }}
-            <span v-if="c.unreadCount" class="chat__unread num">{{ c.unreadCount }}</span>
-          </span>
-          <span class="chat__item-preview">{{ c.lastMessagePreview || '暂无消息' }}</span>
-        </button>
-        <p v-if="!conversations.length" class="chat__empty">暂无会话</p>
-      </div>
-      <footer class="chat__foot">
-        <span>{{ CLIENT_IDENTITY.clientType }} · {{ CLIENT_IDENTITY.appVersion }}</span>
-        <button type="button" class="chat__link" @click="leave">退出</button>
-      </footer>
-    </aside>
+    <ConvList
+      :conversations="conversations"
+      :active-id="activeId"
+      @select="openConversation($event)"
+      @toggle-pin="togglePinned"
+      @toggle-mute="toggleMuted"
+      @toggle-archive="onToggleArchive"
+      @remove="removeConv"
+      @new-chat="showNewChat = true"
+      @open-search="showSearch = true"
+      @open-favorites="showFavorites = true"
+    />
 
     <main class="chat__main">
       <template v-if="activeId !== null">
         <header class="chat__head">
-          {{ displayName(conversations.find((c) => c.id === activeId) ?? { name: '', id: activeId }) }}
+          <Avatar
+            :name="activeTitle"
+            :color="activeConv?.peer?.avatarColor"
+            :group="activeConv?.type === 2"
+            :size="28"
+          />
+          <div class="chat__head-body">
+            <strong class="chat__title">{{ activeTitle }}</strong>
+            <span v-if="activeConv?.type === 2" class="chat__sub num">{{ activeConv.memberCount }} 人</span>
+            <span
+              v-else-if="activeConv?.peer && chat.isOnline(activeConv.peer.id)"
+              class="chat__sub is-online"
+            >在线</span>
+          </div>
         </header>
-        <div class="chat__messages">
+
+        <div ref="scroller" class="chat__messages" @scroll.passive="onScrollTop">
+          <p v-if="loadingMore" class="chat__hint">加载更早的消息…</p>
+          <button v-else-if="hasMore" type="button" class="chat__more" @click="onScrollTop">查看更早的消息</button>
           <p v-if="loading" class="chat__empty">加载中…</p>
           <p v-else-if="!messages.length" class="chat__empty">暂无消息，发送第一条吧</p>
-          <div
+          <MessageBubble
             v-for="m in messages"
             :key="m.clientMsgId || m.id"
-            class="chat__bubble-wrap"
-            :class="{ 'is-mine': m.senderId === myId }"
-          >
-            <div
-              class="chat__bubble"
-              :class="{ 'is-pending': m.pending, 'is-failed': m.failed }"
-              @click="menuFor = menuFor === m.id ? null : m.id"
-            >
-              <span v-if="m.replyTo && !m.isRecalled" class="chat__quote">
-                {{ m.replyTo.senderNickname }}：{{ m.replyTo.content || '[媒体]' }}
-              </span>
-              <span class="chat__bubble-content">
-                {{ m.isRecalled ? '消息已撤回' : m.content }}
-              </span>
-              <span v-if="m.editedAt && !m.isRecalled" class="chat__edited">已编辑</span>
-            </div>
-            <div v-if="menuFor === m.id && m.id > 0 && !m.isRecalled" class="chat__menu">
-              <button type="button" @click="quote(m)">引用</button>
-              <template v-if="m.senderId === myId">
-                <button v-if="m.msgType === 'text'" type="button" @click="beginEdit(m)">编辑</button>
-                <button type="button" @click="doRecall(m)">撤回</button>
-              </template>
-            </div>
-            <div v-if="editingId === m.id" class="chat__editbar">
-              <input v-model="editingText" class="chat__input" @keyup.enter="commitEdit" />
-              <button type="button" class="chat__link" @click="commitEdit">保存</button>
-              <button type="button" class="chat__link" @click="editingId = null">取消</button>
-            </div>
-          </div>
+            :message="m"
+            :mine="m.senderId === myId"
+            :conv-type="activeConv?.type ?? 1"
+            :sender-name="m.senderId === myId ? '我' : (memberNickname(m.senderId) || `用户 ${m.senderId}`)"
+            :mentions-me="mentionsMe(m)"
+            :favorited="m.id > 0 && isFavorited(m.id)"
+            @quote="replyTarget = m"
+            @edit="beginEdit(m)"
+            @recall="recallMessage(m.id)"
+            @favorite="toggleFavorite(m)"
+            @forward="forwardTarget = m"
+            @react="toggleReaction(m.id, $event)"
+            @resend="resend(m)"
+            @preview="openPreview(m)"
+          />
         </div>
-        <p v-if="lastError" class="chat__error">{{ lastError }}</p>
+
+        <!-- 编辑条：编辑中文本消息 -->
+        <div v-if="editingId !== null" class="chat__editbar">
+          <input v-model="editingText" class="chat__edit-input" @keyup.enter="commitEdit" />
+          <button type="button" class="chat__link" @click="commitEdit">保存</button>
+          <button type="button" class="chat__link" @click="editingId = null">取消</button>
+        </div>
+
         <p v-if="typingNames.length" class="chat__typing">{{ typingNames.join('、') }} 正在输入…</p>
-        <div v-if="replyTarget" class="chat__replybar">
-          <span>引用：{{ replyTarget.content || '[媒体]' }}</span>
-          <button type="button" class="chat__link" @click="replyTarget = null">取消</button>
-        </div>
-        <form class="chat__composer" @submit.prevent="send">
-          <input v-model="draft" class="chat__input" placeholder="输入消息…" @input="onDraftInput" />
-          <button type="submit" class="chat__send" :disabled="!draft.trim()">发送</button>
-        </form>
+        <Composer
+          :conv="activeConv"
+          :members="members"
+          :reply-target="replyTarget"
+          :my-id="myId"
+          :draft="draftOf(activeId)"
+          :uploading="uploadCount > 0"
+          :error="lastError"
+          @send="onSend"
+          @media="onMedia"
+          @typing="notifyTyping"
+          @update:draft="saveDraft(activeId, $event)"
+          @clear-reply="replyTarget = null"
+        />
       </template>
-      <div v-else class="chat__placeholder">选择一个会话开始聊天</div>
+      <div v-else class="chat__placeholder">
+        <p>选择一个会话开始聊天</p>
+        <p class="chat__placeholder-sub">支持文本、图片、语音、视频消息；右键会话可置顶/免打扰/归档</p>
+      </div>
     </main>
+
+    <!-- 弹层 -->
+    <NewChatDialog
+      v-if="showNewChat"
+      :friends="friends"
+      :group-conv="null"
+      :members="[]"
+      @close="showNewChat = false"
+      @start-single="startSingle($event).then(() => (showNewChat = false))"
+      @create-group="startGroup($event).then(() => (showNewChat = false))"
+      @invite="onInvite"
+    />
+    <SearchPanel
+      v-if="showSearch"
+      :hits="searchHits"
+      :searching="searching"
+      :active-title="activeTitle"
+      :has-active="activeId !== null"
+      @close="showSearch = false"
+      @search="onGlobalSearch"
+      @open-conv="jumpToHit"
+    />
+    <FavoritesDrawer
+      v-if="showFavorites"
+      :favorites="favorites"
+      @close="showFavorites = false"
+      @open-conv="onOpenConv"
+    />
+    <ForwardDialog
+      :target="forwardTarget"
+      :conversations="conversations"
+      :active-id="activeId"
+      @close="forwardTarget = null"
+      @forward="forwardMessage($event, forwardTarget!); forwardTarget = null"
+    />
+    <ImageLightbox :src-path="previewSrc" @close="previewSrc = null" />
   </div>
 </template>
 
 <style scoped>
 .chat {
   display: grid;
-  grid-template-columns: 260px 1fr;
+  grid-template-columns: 280px 1fr;
   height: 100vh;
   color: var(--mc-text);
   background: var(--mc-bg-page);
-}
-
-.chat__sidebar {
-  display: flex;
-  flex-direction: column;
-  border-right: 1px solid var(--mc-hairline);
-  background: var(--mc-bg-container);
-}
-
-.chat__brand {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 16px;
-  font-size: var(--mc-fs-title);
-}
-
-.chat__who,
-.chat__label,
-.chat__empty {
-  font-size: var(--mc-fs-sm);
-  color: var(--mc-text-faint);
-}
-
-.chat__label {
-  padding: 0 16px 8px;
-}
-
-.chat__list {
-  flex: 1;
-  overflow-y: auto;
-}
-
-.chat__item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  width: 100%;
-  padding: 12px 16px;
-  border: none;
-  background: none;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.chat__item:hover {
-  background: var(--mc-bg-raised);
-}
-
-.chat__item.is-active {
-  background: var(--mc-bg-raised);
-}
-
-.chat__item-name {
-  font-size: var(--mc-fs-emphasis);
-}
-
-.chat__item-preview {
-  font-size: var(--mc-fs-sm);
-  color: var(--mc-text-faint);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chat__foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 16px;
-  border-top: 1px solid var(--mc-hairline);
-  font-size: var(--mc-fs-caption);
-  color: var(--mc-text-faint);
-}
-
-.chat__link {
-  border: none;
-  background: none;
-  color: var(--mc-link);
-  cursor: pointer;
-  font-size: var(--mc-fs-sm);
 }
 
 .chat__main {
@@ -265,9 +379,25 @@ function doRecall(m: Message) {
 }
 
 .chat__head {
-  padding: 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--mc-hairline);
+  background: var(--mc-bg-container);
+}
+
+.chat__title {
   font-size: var(--mc-fs-title);
+}
+
+.chat__sub {
+  font-size: var(--mc-fs-caption);
+  color: var(--mc-text-faint);
+}
+
+.chat__sub.is-online {
+  color: var(--mc-success);
 }
 
 .chat__messages {
@@ -276,121 +406,56 @@ function doRecall(m: Message) {
   padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 
-.chat__bubble-wrap {
-  max-width: 70%;
-  align-self: flex-start;
-}
-
-.chat__bubble-wrap.is-mine {
-  align-self: flex-end;
-}
-
-.chat__bubble {
-  padding: 8px 12px;
-  border-radius: var(--mc-radius-md);
-  background: var(--mc-bg-container);
-  font-size: var(--mc-fs-body);
-  cursor: pointer;
-}
-
-.chat__bubble-wrap.is-mine .chat__bubble {
-  background: var(--mc-brand);
-  color: #fff;
-}
-
-.chat__quote {
-  display: block;
-  margin-bottom: 4px;
-  padding-left: 8px;
-  border-left: 2px solid currentColor;
-  font-size: var(--mc-fs-sm);
-  opacity: 0.75;
-}
-
-.chat__edited,
-.chat__typing,
-.chat__replybar {
+.chat__hint,
+.chat__empty {
+  margin: 0;
+  text-align: center;
   font-size: var(--mc-fs-sm);
   color: var(--mc-text-faint);
 }
 
-.chat__edited {
-  opacity: 0.7;
+.chat__more {
+  margin: 0 auto;
+  padding: 4px 14px;
+  border: none;
+  border-radius: var(--mc-radius-pill);
+  background: var(--mc-bg-raised);
+  color: var(--mc-text-muted);
+  font-size: var(--mc-fs-sm);
+  cursor: pointer;
+}
+
+.chat__placeholder {
+  margin: auto;
+  text-align: center;
+  color: var(--mc-text-faint);
+}
+
+.chat__placeholder-sub {
+  font-size: var(--mc-fs-sm);
 }
 
 .chat__typing {
   margin: 0;
   padding: 0 16px 4px;
-}
-
-.chat__replybar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 16px;
-  background: var(--mc-bg-raised);
-}
-
-.chat__menu {
-  display: flex;
-  gap: 8px;
-  padding-top: 4px;
-}
-
-.chat__menu button {
-  border: none;
-  background: none;
-  color: var(--mc-link);
-  cursor: pointer;
   font-size: var(--mc-fs-sm);
+  color: var(--mc-text-faint);
 }
 
 .chat__editbar {
   display: flex;
   gap: 6px;
-  padding-top: 4px;
-}
-
-.chat__unread {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 0 6px;
-  border-radius: var(--mc-radius-pill);
-  background: var(--mc-danger);
-  color: #fff;
-  font-size: var(--mc-fs-caption);
-}
-
-.chat__bubble.is-pending {
-  opacity: 0.6;
-}
-
-.chat__bubble.is-failed {
-  opacity: 0.6;
-  outline: 1px solid var(--mc-danger);
-}
-
-.chat__error {
-  margin: 0;
-  padding: 4px 16px;
-  font-size: var(--mc-fs-sm);
-  color: var(--mc-danger);
-}
-
-.chat__composer {
-  display: flex;
-  gap: 8px;
-  padding: 12px 16px;
+  padding: 6px 16px;
   border-top: 1px solid var(--mc-hairline);
   background: var(--mc-bg-container);
 }
 
-.chat__input {
+.chat__edit-input {
   flex: 1;
-  padding: 8px 12px;
+  padding: 7px 10px;
   border: 1px solid var(--mc-hairline);
   border-radius: var(--mc-radius-sm);
   background: var(--mc-bg-page);
@@ -399,23 +464,11 @@ function doRecall(m: Message) {
   font-size: var(--mc-fs-body);
 }
 
-.chat__send {
-  padding: 8px 16px;
+.chat__link {
   border: none;
-  border-radius: var(--mc-radius-sm);
-  background: var(--mc-brand);
-  color: #fff;
+  background: none;
+  color: var(--mc-link);
   cursor: pointer;
-  font-size: var(--mc-fs-body);
-}
-
-.chat__send:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.chat__placeholder {
-  margin: auto;
-  color: var(--mc-text-faint);
+  font-size: var(--mc-fs-sm);
 }
 </style>

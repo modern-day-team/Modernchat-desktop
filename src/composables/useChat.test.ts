@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { listMessages, type Message } from '../core/network'
+import { listMessages, listMessagesAfter, type Message } from '../core/network'
 import { useChat } from './useChat'
 
 // 复用现有 ws.test.ts 的 vitest 体系：node 环境 + 纯逻辑断言，不引入新的测试依赖。
@@ -35,6 +35,9 @@ vi.mock('../core/network', () => {
     fetchMe: vi.fn(() => Promise.resolve({ id: 1 })),
     listConversations: vi.fn(() => Promise.resolve([])),
     listMessages: vi.fn(() => Promise.resolve({ messages: [], hasMore: false })),
+    listMessagesAfter: vi.fn(() => Promise.resolve({ messages: [], hasMore: false })),
+    listMembers: vi.fn(() => Promise.resolve([])),
+    listFavorites: vi.fn(() => Promise.resolve([])),
     markRead: vi.fn(() => Promise.resolve({ ok: true })),
   }
 })
@@ -57,6 +60,8 @@ describe('useChat', () => {
     hoisted.ws = null
     vi.mocked(listMessages).mockReset()
     vi.mocked(listMessages).mockResolvedValue({ messages: [], hasMore: false })
+    vi.mocked(listMessagesAfter).mockReset()
+    vi.mocked(listMessagesAfter).mockResolvedValue({ messages: [], hasMore: false })
   })
 
   afterEach(() => {
@@ -98,5 +103,67 @@ describe('useChat', () => {
     await first
 
     expect(chat.messages.value.map((m) => m.content)).toEqual(['B'])
+  })
+
+  it('message 帧按 clientMsgId 替换乐观消息，未知 id 去重后追加', async () => {
+    const chat = useChat(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+
+    ws.onFrame!({
+      type: 'message',
+      id: 10,
+      convId: 1,
+      from: { id: 2 },
+      content: 'hi',
+      msgType: 'text',
+      createdAt: '2026-01-01T00:00:00Z',
+    })
+    expect(chat.messages.value.map((m) => m.id)).toEqual([10])
+
+    // 同 id 重复帧（服务端重放）不重复追加
+    ws.onFrame!({
+      type: 'message',
+      id: 10,
+      convId: 1,
+      from: { id: 2 },
+      content: 'hi',
+      msgType: 'text',
+      createdAt: '2026-01-01T00:00:00Z',
+    })
+    expect(chat.messages.value).toHaveLength(1)
+  })
+
+  it('reaction 帧维护聚合计数（set 增 / remove 减，本人标记）', async () => {
+    const chat = useChat(() => undefined)
+    chat.start()
+    // fetchMe 是异步落值：先冲刷微任务队列等 myId 就绪，再开始收帧
+    for (let i = 0; i < 5; i++) await Promise.resolve()
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+    ws.onFrame!({
+      type: 'message',
+      id: 10,
+      convId: 1,
+      from: { id: 2 },
+      content: 'hi',
+      msgType: 'text',
+      createdAt: '2026-01-01T00:00:00Z',
+    })
+
+    ws.onFrame!({ type: 'reaction', messageId: 10, convId: 1, emoji: '👍', userId: 2, action: 'set' })
+    expect(chat.messages.value[0]?.reactions).toEqual([{ emoji: '👍', count: 1, mine: false }])
+
+    // 本人把旧表情换成新表情：before 计数减、新计数加且 mine=true；计数归零的条目被移除
+    ws.onFrame!({
+      type: 'reaction',
+      messageId: 10,
+      convId: 1,
+      emoji: '🎉',
+      before: '👍',
+      userId: 1,
+      action: 'set',
+    })
+    expect(chat.messages.value[0]?.reactions).toEqual([{ emoji: '🎉', count: 1, mine: true }])
   })
 })

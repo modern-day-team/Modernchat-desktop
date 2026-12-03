@@ -23,10 +23,17 @@ cd src-tauri; cargo check    # 仅检查 Rust 侧
 
 ```
 src/                 Vue 3 前端（扫码登录与聊天业务）
+  core/network/      config / http / api / ws / attachment（mcattach 地址解析）/ uuid
+  composables/       useQrLogin（扫码）、useChat（聊天状态机）、useAttachment、media（图片压缩+录音）
+  components/        QrLogin、ChatView；chat/（ConvList / MessageBubble / ChatComposer /
+                     ChatAvatar / ImageLightbox / ForwardDialog / SearchPanel /
+                     FavoritesDrawer / NewChatDialog）
 src-tauri/           Rust 侧（Tauri 2）
-  tauri.conf.json    应用配置：productName / identifier / 窗口 / 打包图标
+  tauri.conf.json    应用配置：productName / identifier / 窗口 / 打包图标 / CSP
   src/main.rs        Windows 下隐藏控制台，调用 lib::run()
-  src/lib.rs         Tauri Builder 装配，当前注册示例命令 greet
+  src/lib.rs         Tauri Builder 装配 + mcattach 协议注册
+  src/attach.rs      mcattach:// 附件代理（Rust 代取 /uploads，带钥匙串 Bearer）
+  src/token_store.rs keyring 钥匙串存取 token
   icons/             应用图标
 ```
 
@@ -34,11 +41,14 @@ src-tauri/           Rust 侧（Tauri 2）
 
 ## 已实现功能
 
-扫码登录后进入最小聊天界面：会话列表 → 选会话看历史（最近 30 条）→ 发文本消息 → WS `message` 帧实时入列。发送用 optimistic 入列 + `clientMsgId` 去重替换；WS 25s 心跳 + 8s pong 超时 + 指数退避重连（重连后自动重拉会话列表）。`kicked` 帧清本地 token 并回登录页。
+扫码登录后进入完整聊天界面：会话列表（置顶/免打扰/归档/筛选/未读红点）→ 选会话看历史（游标分页 + 向上翻页）→ 发文本/图片/语音/视频/文件消息 → WS 实时收发。发送用 optimistic 入列 + `clientMsgId` 去重替换；WS 25s 心跳 + 8s pong 超时 + 指数退避重连（重连后自动补齐会话列表与增量消息）。`kicked` 帧清本地 token 并回登录页。
 
-第二批已接入：**已读回执**（WS `read` 帧 + `POST /conversations/:id/read` 兜底，300ms 去抖、多端同步清未读、会话列表未读红点）、**消息撤回/编辑**（`recall` / `edit` 帧，`recall`/`message_update` 帧就地更新，服务端拒绝原因经 `error` 帧提示）、**引用回复**（`chat` 帧带 `replyToId`，气泡显示引用摘要）、**输入状态**（`typing` 帧 2s 节流 + 3s 过期）。
+- **媒体消息**：图片发送前 canvas 压缩（最大边 1600 / webp，与主仓库同口径）、语音录制（60s 上限）、视频/文件经 `POST /upload` 上传后发 `chat` 帧；气泡按 `msgType` 渲染（图片灯箱预览、语音/视频原生控件、文件下载）。附件加载走 `mcattach://` 自定义协议——Rust 侧持钥匙串 token 代取 `/uploads`（WebView 标签带不了 Bearer），只放行站内附件路径
+- **消息操作**：引用回复、编辑（5 分钟内）、撤回、复制、收藏/取消（收藏夹抽屉）、转发到任意会话、表情回应（reaction 帧聚合）、群聊 @ 提及（输入 @ 弹成员候选，被 @ 高亮）、失败重发
+- **会话管理**：置顶/免打扰/归档（右键菜单，prefs 接口）、五档筛选（全部/未读/单聊/群聊/归档）、会话内搜索（本地过滤）与消息搜索（FULLTEXT，会话内/全局）、从列表移除
+- **状态类**：typing（2s 节流 + 3s 过期）、在线状态（presence）、单聊送达回执、多端已读同步、每会话草稿保留、群成员昵称缓存、`message_admin_deleted` 就地移除
 
-**尚未接入**：图片/语音、转发/@、消息搜索、插件、收藏、多端已读同步之外的状态类等（主仓库协议已支持，按后续分项接入）。
+**尚未接入**：一对一音视频通话（WebRTC 信令契约已就绪）、收藏跳转定位到具体消息、群公告/群文件面板。
 
 ## 视觉约定
 
