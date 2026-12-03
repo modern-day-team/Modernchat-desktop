@@ -19,6 +19,7 @@ const emit = defineEmits<{
   (e: 'new-chat'): void
   (e: 'open-search'): void
   (e: 'open-favorites'): void
+  (e: 'open-plugins'): void
 }>()
 
 type FilterKey = 'all' | 'unread' | 'single' | 'group' | 'archived'
@@ -86,6 +87,7 @@ function onAction(c: Conversation, action: string) {
       <div class="conv__tools">
         <button type="button" title="搜索消息" class="conv__tool" @click="emit('open-search')">🔍</button>
         <button type="button" title="收藏夹" class="conv__tool" @click="emit('open-favorites')">★</button>
+        <button type="button" title="插件" class="conv__tool" @click="emit('open-plugins')">🔌</button>
         <button type="button" title="新建会话" class="conv__tool" @click="emit('new-chat')">＋</button>
       </div>
     </header>

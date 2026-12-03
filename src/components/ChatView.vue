@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 
+import { createPluginHost } from '../composables/usePluginHost'
 import { useChat } from '../composables/useChat'
 import {
   initAttachmentProxy,
@@ -8,12 +9,15 @@ import {
   listFriends,
   setPrefs,
   setToken,
+  siteInfo,
   type Conversation,
   type Message,
   type UserBrief,
 } from '../core/network'
 import { uploadMedia } from '../core/network'
+import type { PanelDesc } from '../core/plugin/types'
 import Avatar from './chat/ChatAvatar.vue'
+import CallOverlay from './chat/CallOverlay.vue'
 import Composer from './chat/ChatComposer.vue'
 import ConvList from './chat/ConvList.vue'
 import FavoritesDrawer from './chat/FavoritesDrawer.vue'
@@ -22,6 +26,8 @@ import ImageLightbox from './chat/ImageLightbox.vue'
 import MessageBubble from './chat/MessageBubble.vue'
 import NewChatDialog from './chat/NewChatDialog.vue'
 import SearchPanel from './chat/SearchPanel.vue'
+import PluginDrawer from './plugin/PluginDrawer.vue'
+import PluginPanel from './plugin/PluginPanel.vue'
 
 const emit = defineEmits<{ (e: 'logged-out'): void }>()
 
@@ -31,7 +37,11 @@ function leave() {
   emit('logged-out')
 }
 
-const chat = useChat(leave)
+const chat = useChat(leave, (frame) => {
+  // call.* 信令帧直通 CallOverlay；wsdisconnect 是合成帧（WS 断开）触发清理
+  if (frame.type === 'call.wsdisconnect') callOverlay.value?.onWsDisconnect()
+  else callOverlay.value?.handleFrame(frame)
+})
 const {
   conversations,
   myId,
@@ -74,6 +84,52 @@ const {
   notifyTyping,
 } = chat
 
+// ---- 插件宿主 ----
+const host = createPluginHost({
+  send: (frame) => chat.sendFrame(frame),
+  myId: () => myId.value,
+  nickname: () => '我',
+  activeConv: () => activeConv.value,
+  conversations: () => conversations.value,
+  activeMembers: () => members.value,
+  activeMessages: () => messages.value,
+  draftOf: (convId) => draftOf(convId),
+  saveDraft: (convId, text) => saveDraft(convId, text),
+  openConversation: (convId) => void openConversation(convId),
+  recallMessage: (messageId) => recallMessage(messageId),
+  editMessage: (messageId, content) => {
+    editMessage(messageId, content)
+    return true
+  },
+  toggleReaction: (messageId, emoji) => toggleReaction(messageId, emoji),
+  toast: (text) => showCallError(text),
+})
+
+/** 插件侧栏面板条目（按 pluginId 排序稳定渲染）。 */
+const pluginPanels = computed(() =>
+  Object.entries(host.state.panels)
+    .map(([id, panel]) => ({ pluginId: Number(id), panel: panel as unknown as PanelDesc }))
+    .sort((a, b) => a.pluginId - b.pluginId),
+)
+
+/** 内置消息类型（不走插件渲染）。 */
+const BUILTIN_MSG_TYPES = new Set(['text', 'image', 'audio', 'video', 'sticker', 'file', 'chatcard'])
+
+// 消息流里出现插件自定义类型时，向插件请求渲染描述并缓存
+watch(
+  () => messages.value.map((m) => `${m.id}:${m.msgType}`).join('|'),
+  () => {
+    for (const m of messages.value) {
+      if (m.id <= 0 || m.isRecalled || customRenders.value[m.id] !== undefined) continue
+      if (BUILTIN_MSG_TYPES.has(m.msgType) || !host.hasRenderer(m.msgType)) continue
+      customRenders.value = { ...customRenders.value, [m.id]: null }
+      void host.requestRender(m.msgType, m.content).then((desc) => {
+        customRenders.value = { ...customRenders.value, [m.id]: desc }
+      })
+    }
+  },
+)
+
 // ---- 弹层状态 ----
 const showNewChat = ref(false)
 const showSearch = ref(false)
@@ -84,6 +140,13 @@ const friends = ref<{ id: number; friend: UserBrief }[]>([])
 const editingId = ref<number | null>(null)
 const editingText = ref('')
 const scroller = ref<HTMLElement | null>(null)
+// 通话：入口显隐由 site.callEnabled 控制
+const callOverlay = ref<InstanceType<typeof CallOverlay> | null>(null)
+const callEnabled = ref(false)
+// 插件
+const showPluginDrawer = ref(false)
+/** 自定义消息类型渲染缓存：messageId → 插件返回的描述（null = 默认渲染） */
+const customRenders = ref<Record<number, PanelDesc | null>>({})
 
 onMounted(() => {
   void initAttachmentProxy()
@@ -91,6 +154,13 @@ onMounted(() => {
   void listFriends().then((list) => {
     friends.value = list ?? []
   }).catch(() => undefined)
+  // 站点配置：通话入口显隐（call.enabled 由站长控制）
+  void siteInfo().then((site) => {
+    callEnabled.value = site.call?.enabled === true
+  }).catch(() => undefined)
+  // 插件宿主：拉起已启用插件 + 订阅广播帧
+  void host.start()
+  chat.addFrameListener((frame) => host.handleBroadcastFrame(frame))
 })
 
 /** 消息区滚动： stayedBottom 时常驻底部；向上翻页时保持视觉位置。 */
@@ -181,6 +251,14 @@ function openPreview(m: Message) {
   previewSrc.value = m.content
 }
 
+/** 通话组件的错误提示走全局 lastError 通道（4s 自动清除）。 */
+function showCallError(message: string) {
+  lastError.value = message
+  window.setTimeout(() => {
+    lastError.value = ''
+  }, 4000)
+}
+
 // ---- 会话列表动作 ----
 async function onToggleArchive(c: Conversation) {
   // 归档与置顶/免打扰同一 prefs 接口，只影响自己的收件箱
@@ -216,6 +294,12 @@ function onOpenConv(convId: number) {
   void openConversation(convId)
 }
 
+/** 打开会话并通知插件（conv:open 事件）。 */
+function onSelectConv(convId: number) {
+  void openConversation(convId)
+  host.notifyConvOpen(convId)
+}
+
 function onGlobalSearch(kw: string) {
   void runSearch(kw)
 }
@@ -242,7 +326,7 @@ async function onScrollTop() {
     <ConvList
       :conversations="conversations"
       :active-id="activeId"
-      @select="openConversation($event)"
+      @select="onSelectConv"
       @toggle-pin="togglePinned"
       @toggle-mute="toggleMuted"
       @toggle-archive="onToggleArchive"
@@ -250,9 +334,10 @@ async function onScrollTop() {
       @new-chat="showNewChat = true"
       @open-search="showSearch = true"
       @open-favorites="showFavorites = true"
+      @open-plugins="showPluginDrawer = true"
     />
 
-    <main class="chat__main">
+    <main class="chat__main" :class="{ 'is-with-plugins': pluginPanels.length }">
       <template v-if="activeId !== null">
         <header class="chat__head">
           <Avatar
@@ -268,6 +353,21 @@ async function onScrollTop() {
               v-else-if="activeConv?.peer && chat.isOnline(activeConv.peer.id)"
               class="chat__sub is-online"
             >在线</span>
+          </div>
+          <!-- 单聊通话入口（站点开关控制显隐） -->
+          <div v-if="callEnabled && activeConv?.type === 1 && activeConv.peer" class="chat__call">
+            <button
+              type="button"
+              class="chat__call-btn"
+              title="语音通话"
+              @click="callOverlay?.startCall(activeConv.peer.id, 'audio', activeConv.id)"
+            >📞</button>
+            <button
+              type="button"
+              class="chat__call-btn"
+              title="视频通话"
+              @click="callOverlay?.startCall(activeConv.peer.id, 'video', activeConv.id)"
+            >📹</button>
           </div>
         </header>
 
@@ -285,6 +385,7 @@ async function onScrollTop() {
             :sender-name="m.senderId === myId ? '我' : (memberNickname(m.senderId) || `用户 ${m.senderId}`)"
             :mentions-me="mentionsMe(m)"
             :favorited="m.id > 0 && isFavorited(m.id)"
+            :custom-panel="customRenders[m.id] ?? null"
             @quote="replyTarget = m"
             @edit="beginEdit(m)"
             @recall="recallMessage(m.id)"
@@ -325,6 +426,18 @@ async function onScrollTop() {
       </div>
     </main>
 
+    <!-- 插件侧栏面板列（有面板时出现） -->
+    <aside v-if="pluginPanels.length" class="chat__plugins">
+      <PluginPanel
+        v-for="entry in pluginPanels"
+        :key="entry.pluginId"
+        :plugin-id="entry.pluginId"
+        :panel="entry.panel"
+        @action="(pid, action, value) => host.panelAction(pid, action, value)"
+        @remove="host.panelAction($event, 'removePanel')"
+      />
+    </aside>
+
     <!-- 弹层 -->
     <NewChatDialog
       v-if="showNewChat"
@@ -360,6 +473,8 @@ async function onScrollTop() {
       @forward="forwardMessage($event, forwardTarget!); forwardTarget = null"
     />
     <ImageLightbox :src-path="previewSrc" @close="previewSrc = null" />
+    <CallOverlay ref="callOverlay" :send="chat.sendFrame" :self-id="myId" @error="showCallError" />
+    <PluginDrawer v-if="showPluginDrawer" :host="host" @close="showPluginDrawer = false" />
   </div>
 </template>
 
@@ -370,6 +485,26 @@ async function onScrollTop() {
   height: 100vh;
   color: var(--mc-text);
   background: var(--mc-bg-page);
+}
+
+/* 有插件面板时扩展第三列 */
+.chat:has(.chat__plugins) {
+  grid-template-columns: 280px 1fr 300px;
+}
+
+.chat__plugins {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  border-left: 1px solid var(--mc-hairline);
+  background: var(--mc-bg-container);
+  overflow-y: auto;
+  padding: 8px 0;
+}
+
+.chat__plugins > * {
+  min-height: 0;
 }
 
 .chat__main {
@@ -398,6 +533,28 @@ async function onScrollTop() {
 
 .chat__sub.is-online {
   color: var(--mc-success);
+}
+
+.chat__call {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+
+.chat__call-btn {
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: var(--mc-radius-pill);
+  background: var(--mc-bg-raised);
+  color: var(--mc-brand);
+  font-size: var(--mc-fs-body);
+  cursor: pointer;
+}
+
+.chat__call-btn:hover {
+  background: var(--mc-brand);
+  color: #fff;
 }
 
 .chat__messages {

@@ -1,5 +1,11 @@
 # 更新日志
 
+## [未发布-通话与插件]
+
+- feat(call)：一对一音视频通话（WebRTC，契约 §3.3.1）——`callLogic.ts` 纯逻辑（帧过滤 callId+角色+状态规则、ended 呈现决策、时长格式化，12 个单测与主仓库 logic.test.ts 同口径）+ `CallOverlay.vue` 自包含 Teleport 组件（来电弹窗/通话悬浮窗/本地预览/静音/摄像头开关/结束面板）；ICE 配置经 `/api/call/config`（带 Bearer）获取；`useChat` 增加 call.* 帧旁路与 `WsClient.onDisconnect` 钩子（断连立即清理通话态）；入口按钮按 `site.callEnabled` 显隐；`WsClient.send` 帧旁路新增 `addFrameListener` 多监听
+- feat(plugins)：插件宿主 v1（与主仓库 §8 方案 A 同模型）——`core/plugin/` 三内核模块移植（permissions 权限映射 / uiDesc 白名单校验+12 单测 / sandbox 沙箱引导 CSP+token 身份校验防自导航顶包）；`usePluginHost.ts` 桌面适配（注入 useChat 上下文快照，无 Pinia）；SDK 覆盖 v1–v5 主线能力（send/渲染器/侧栏面板/storage/request 白名单代理/theme.apply 兼容 --td-* 与 --mc-*/conv 全家/message 写操作/file.upload/AI 代理/data.*），全站页面 API 明确返回 unsupported；描述式 UI 渲染器 `DeclarativeNode.vue`（17 个白名单组件）+ 插件管理抽屉（上传/URL 安装/权限确认含 Perms-Changed 重确认/启停/卸载）+ 会话区插件面板列 + 自定义消息类型渲染（1.5s 超时回退默认）
+- feat(apis)：REST 扩容——群管理全家（rename/join/leave/clear/files/addFile/removeFile/announcement/kick/setAdmin/mute/transfer/invite-link）、账号关系（block/unblock）、消息治理（仅自己删除/举报）、插件管理（list/active/code/upload/from-url/enable/uninstall）、插件服务端数据、AI 代理；`http` 新增 requestText / uploadRaw（插件代码下载与安装响应头）
+
 ## [未发布]
 
 - feat(media)：补齐图片 / 语音 / 视频消息全链路——`POST /upload?kind=` 上传（`http.upload` multipart）、图片发送前 canvas 压缩（最大边 1600 / webp，与主仓库同口径）、`MediaRecorder` 语音录制（60s 上限、过短拒绝）、气泡按 msgType 分支渲染（图片点击灯箱预览、语音原生控件、视频内联播放、文件点击下载）、乐观消息与 `clientMsgId` 重发

@@ -35,6 +35,16 @@ export class WsClient {
   onKicked: ((reason: string) => void) | null = null
   /** 每次成功连接触发；首次=false、重连=true，调用方可借此 resync。 */
   onOpen: ((reconnected: boolean) => void) | null = null
+  /** 连接断开（含重连前的关闭）：通话等有状态会话需要立即清理。 */
+  onDisconnect: (() => void) | null = null
+
+  /** 附加帧监听（插件宿主等旁路消费者）；收不到 pong/kicked（内部已处理）。 */
+  private extraListeners = new Set<(frame: WsFrame) => void>()
+
+  addFrameListener(fn: (frame: WsFrame) => void): () => void {
+    this.extraListeners.add(fn)
+    return () => this.extraListeners.delete(fn)
+  }
 
   connect() {
     this.stopped = false
@@ -83,10 +93,12 @@ export class WsClient {
         return
       }
       this.onFrame?.(frame)
+      for (const fn of this.extraListeners) fn(frame)
     }
 
     ws.onclose = () => {
       this.closeSocket()
+      this.onDisconnect?.()
       this.scheduleReconnect()
     }
     ws.onerror = () => ws.close()

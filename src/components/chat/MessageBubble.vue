@@ -3,7 +3,9 @@ import { computed, ref } from 'vue'
 
 import { useAttachment } from '../../composables/useAttachment'
 import { isUploadPath, type Message } from '../../core/network'
+import type { PanelDesc } from '../../core/plugin/types'
 import Avatar from './ChatAvatar.vue'
+import DeclarativeNode from '../plugin/DeclarativeNode.vue'
 
 const props = defineProps<{
   message: Message
@@ -16,6 +18,8 @@ const props = defineProps<{
   mentionsMe: boolean
   /** 是否已收藏（菜单态） */
   favorited: boolean
+  /** 插件自定义渲染描述（非 null 时替代默认媒体/文本渲染） */
+  customPanel?: PanelDesc | null
 }>()
 
 const emit = defineEmits<{
@@ -123,6 +127,14 @@ async function downloadFile() {
         <!-- 撤回态 -->
         <span v-if="isRecalled" class="msg__recalled">消息已撤回</span>
 
+        <!-- 插件自定义渲染（描述式 UI 白名单卡片） -->
+        <span v-else-if="customPanel" class="msg__custom">
+          <DeclarativeNode
+            v-for="(node, i) in customPanel.body"
+            :key="i"
+            :node="node"
+          />
+        </span>
         <!-- 图片 / 表情 -->
         <img
           v-else-if="isMedia && attachSrc"
@@ -273,6 +285,14 @@ async function downloadFile() {
   border-radius: var(--mc-radius-sm);
   background: rgb(0 0 0 / 12%);
   font-size: var(--mc-fs-caption);
+}
+
+.msg__custom {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 140px;
+  max-width: 260px;
 }
 
 .msg__text {

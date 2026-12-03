@@ -1,0 +1,105 @@
+/**
+ * 通话 UI 的纯逻辑：类型、帧过滤规则、时间格式化。
+ * 与主仓库 web/src/components/call/logic.ts 同口径（后端需求规格 §3.3.1），
+ * 桌面端帧类型是松散 WsFrame，用字符串判别代替可辨识联合。
+ * 不依赖 Vue / DOM，便于单测。
+ */
+
+export type CallState = 'idle' | 'incoming' | 'connecting' | 'active' | 'ended'
+export type MediaType = 'audio' | 'video'
+
+export interface IceServer {
+  urls: string
+  username?: string
+  credential?: string
+}
+
+/** 帧过滤所需的本地上下文。 */
+export interface FrameFilterContext {
+  callId: string
+  state: CallState
+  isCaller: boolean
+  selfId: number
+  hasPeerConnection: boolean
+}
+
+type CallFrame = { type: string; [key: string]: unknown }
+
+/** 是否是通话信令帧（其它帧一律忽略）。 */
+export function isCallFrame(frame: CallFrame): boolean {
+  return typeof frame.type === 'string' && frame.type.startsWith('call.')
+}
+
+/**
+ * 判断一帧 call.* 是否应被当前通话处理。
+ * 集中所有「callId + 角色 + 状态」规则，避免各分支漏判导致串话。
+ */
+export function shouldHandleFrame(frame: CallFrame, ctx: FrameFilterContext): boolean {
+  if (!isCallFrame(frame)) return false
+  // 来电不需要当前 callId（空闲时才能收到）；其余帧必须属于当前通话
+  if (frame.type !== 'call.incoming') {
+    if (!ctx.callId || typeof frame.callId !== 'string' || frame.callId !== ctx.callId) return false
+  }
+  switch (frame.type) {
+    case 'call.incoming':
+      // 只过滤自己的回环帧；空闲/占线状态由 handleFrame 处理（占线时要回绝来电）
+      return !ctx.selfId || frame.fromUserId !== ctx.selfId
+    case 'call.busy':
+    case 'call.rejected':
+    case 'call.ended':
+      return true
+    case 'call.accepted':
+      // accepted 只发给主叫
+      return ctx.isCaller
+    case 'call.offer':
+      // offer 只发给被叫，且必须在 connecting（已接听）
+      return !ctx.isCaller && ctx.state === 'connecting' && ctx.hasPeerConnection
+    case 'call.answer':
+      // answer 只发给主叫
+      return ctx.isCaller && ctx.hasPeerConnection
+    case 'call.ice':
+      return ctx.hasPeerConnection
+    default:
+      return false
+  }
+}
+
+/**
+ * 安全解析经服务端原文转发的 JSON 字段（SDP / ICE candidate）。
+ * 对端数据不可信：坏包返回 null，由调用方决定丢弃或结束通话，
+ * 避免在 async 帧处理里抛未处理异常把会话卡死在连接中。
+ */
+export function safeParseJson<T>(raw: string | undefined): T | null {
+  if (!raw) return null
+  try {
+    return JSON.parse(raw) as T
+  } catch {
+    return null
+  }
+}
+
+/**
+ * call.ended 的呈现决策：是否展示「通话已结束」面板 + 错误提示文案。
+ * 挂断/断线与主动挂断（finish）一致，短暂展示结束面板、不弹错误；
+ * accepted-elsewhere 只终止响铃（通话并未结束），仅给专属提示；
+ * 其余原因（timeout / error / …）面板 + 具体提示都给。
+ */
+export function endedPresentation(
+  reason: string | undefined,
+): { panel: boolean; toast: string | null } {
+  if (reason === 'accepted-elsewhere') return { panel: false, toast: '已在其他设备接听' }
+  if (reason === 'hangup' || reason === 'disconnect') return { panel: true, toast: null }
+  return { panel: true, toast: reason ? `通话异常结束（${reason}）` : null }
+}
+
+/** 秒 → mm:ss（通话时长）。 */
+export function formatDuration(sec: number): string {
+  const m = Math.floor(sec / 60)
+  const s = sec % 60
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
+
+/** 未知 mediaType 归一为 audio（与后端白名单一致）。 */
+export function normalizeMediaType(value: string | undefined): MediaType {
+  return value === 'video' ? 'video' : 'audio'
+}

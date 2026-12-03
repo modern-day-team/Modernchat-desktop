@@ -52,8 +52,12 @@ export function convTitle(c: Conversation): string {
   return c.type === 1 ? (c.peer?.nickname ?? c.name ?? '') : (c.name ?? '')
 }
 
-/** 桌面端聊天状态机：会话 / 历史 / 媒体发送 / 已读 / 撤回 / 编辑 / 引用 / 转发 / 收藏 / 搜索。 */
-export function useChat(onKicked: (reason: string) => void) {
+/** 桌面端聊天状态机：会话 / 历史 / 媒体发送 / 已读 / 撤回 / 编辑 / 引用 / 转发 / 收藏 / 搜索 / 通话帧旁路。 */
+export function useChat(
+  onKicked: (reason: string) => void,
+  /** call.* 信令帧旁路：CallOverlay 注册后由 handleFrame 转发（不进聊天状态机）。 */
+  onCallFrame?: (frame: WsFrame) => void,
+) {
   const conversations = ref<Conversation[]>([])
   const myId = ref<number>(0)
   const activeId = ref<number | null>(null)
@@ -86,6 +90,7 @@ export function useChat(onKicked: (reason: string) => void) {
   const ws = new WsClient()
   ws.onKicked = onKicked
   ws.onFrame = handleFrame
+  ws.onDisconnect = () => onCallFrame?.({ type: 'call.wsdisconnect' })
   ws.onOpen = (reconnected) => {
     if (reconnected) void resync()
   }
@@ -104,6 +109,11 @@ export function useChat(onKicked: (reason: string) => void) {
   }
 
   function handleFrame(frame: WsFrame) {
+    // call.* 信令帧不进聊天状态机：转发给 CallOverlay 旁路处理
+    if (typeof frame.type === 'string' && frame.type.startsWith('call.')) {
+      onCallFrame?.(frame)
+      return
+    }
     switch (frame.type) {
       case 'message': {
         const msg: Message = {
@@ -650,6 +660,16 @@ export function useChat(onKicked: (reason: string) => void) {
     ws.send({ type: 'typing', convId: activeId.value })
   }
 
+  /** 通话组件的上行出口（发送失败返回 false 由其回滚状态）。 */
+  function sendFrame(frame: Record<string, unknown>): boolean {
+    return ws.send(frame as WsFrame)
+  }
+
+  /** 附加帧监听（插件宿主旁路）：返回解绑函数。 */
+  function addFrameListener(fn: (frame: WsFrame) => void): () => void {
+    return ws.addFrameListener(fn)
+  }
+
   function start() {
     void fetchMe().then((me) => {
       myId.value = me.id
@@ -710,5 +730,7 @@ export function useChat(onKicked: (reason: string) => void) {
     isOnline,
     memberNickname,
     notifyTyping,
+    sendFrame,
+    addFrameListener,
   }
 }

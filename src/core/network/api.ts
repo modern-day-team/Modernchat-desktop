@@ -1,5 +1,6 @@
 import { CLIENT_IDENTITY, QR_BASE } from './config'
-import { request, upload } from './http'
+import { request, requestText, upload, uploadRaw } from './http'
+import type { Plugin } from '../plugin/types'
 
 // ---- 扫码登录（桌面展示二维码，手机端确认）----
 
@@ -217,6 +218,95 @@ export function removeConversation(convId: number) {
   return request<{ ok: boolean }>(`/conversations/${convId}`, { method: 'DELETE' })
 }
 
+// ---- 群管理（SDK v5 conv 写操作共用）----
+
+export function renameGroup(convId: number, name: string) {
+  return request<{ ok: boolean }>(`/conversations/${convId}`, { method: 'PATCH', body: JSON.stringify({ name }) })
+}
+
+export function joinGroup(convId: number) {
+  return request<{ ok: boolean }>(`/conversations/${convId}/join`, { method: 'POST' })
+}
+
+export function leaveGroup(convId: number) {
+  return request<{ ok: boolean }>(`/conversations/${convId}/leave`, { method: 'POST' })
+}
+
+export function clearConversation(convId: number, upToId?: number) {
+  return request<{ ok: boolean; clearedBeforeId: number }>(`/conversations/${convId}/clear`, {
+    method: 'POST',
+    body: JSON.stringify({ upToId }),
+  })
+}
+
+export interface ConversationFileItem {
+  id: number
+  conversationId: number
+  uploaderId: number
+  uploaderName: string
+  name: string
+  url: string
+  size: number
+  createdAt: string
+}
+
+export function listConvFiles(convId: number) {
+  return request<ConversationFileItem[]>(`/conversations/${convId}/files`)
+}
+
+export function addConvFile(convId: number, f: { name: string; url: string; size: number }) {
+  return request<ConversationFileItem>(`/conversations/${convId}/files`, {
+    method: 'POST',
+    body: JSON.stringify(f),
+  })
+}
+
+export function removeConvFile(fileId: number) {
+  return request<{ ok: boolean }>(`/files/${fileId}`, { method: 'DELETE' })
+}
+
+export function setAnnouncement(convId: number, content: string) {
+  return request<{ ok: boolean }>(`/conversations/${convId}/announcement`, {
+    method: 'PUT',
+    body: JSON.stringify({ content }),
+  })
+}
+
+export function kickMember(convId: number, userId: number) {
+  return request<{ ok: boolean }>(`/conversations/${convId}/kick`, {
+    method: 'POST',
+    body: JSON.stringify({ userId }),
+  })
+}
+
+export function setGroupAdmin(convId: number, userId: number, admin: boolean) {
+  return request<{ ok: boolean }>(`/conversations/${convId}/admin`, {
+    method: 'POST',
+    body: JSON.stringify({ userId, admin }),
+  })
+}
+
+export function muteMember(convId: number, userId: number, minutes: number) {
+  return request<{ ok: boolean; mutedUntil?: string }>(`/conversations/${convId}/mute`, {
+    method: 'POST',
+    body: JSON.stringify({ userId, minutes }),
+  })
+}
+
+export function transferGroup(convId: number, userId: number) {
+  return request<{ ok: boolean }>(`/conversations/${convId}/transfer`, {
+    method: 'POST',
+    body: JSON.stringify({ userId }),
+  })
+}
+
+export function createInviteLink(convId: number, expiresDays = 7) {
+  return request<{ token: string; path: string; expiresAt?: string }>(`/conversations/${convId}/invite-link`, {
+    method: 'POST',
+    body: JSON.stringify({ expiresDays }),
+  })
+}
+
 // ---- 媒体上传 ----
 
 export interface UploadResult {
@@ -299,4 +389,135 @@ export function checkVersion() {
     appVersion: CLIENT_IDENTITY.appVersion,
   })
   return request<VersionCheck>(`/client/version?${q.toString()}`)
+}
+
+// ---- 站点配置 / 通话 ----
+
+export interface SiteInfo {
+  name: string
+  call: { enabled: boolean }
+}
+
+/** 站点公开配置（免登录）：桌面端只消费 call.enabled 判断入口显隐。 */
+export function siteInfo() {
+  return request<SiteInfo>('/site')
+}
+
+export interface CallConfig {
+  enabled: boolean
+  iceServers: { urls: string; username?: string; credential?: string }[]
+}
+
+/** WebRTC ICE 配置（需登录）：登录后取一次并缓存。 */
+export function callConfig() {
+  return request<CallConfig>('/call/config')
+}
+
+// ---- 插件 ----
+
+export interface PluginInstallResult {
+  plugin: Plugin
+  /** 同名升级覆盖 */
+  updated: boolean
+  /** 升级覆盖了权限 / 域名白名单：旧授权不能默认延续到新代码 */
+  permsChanged: boolean
+  oldVersion?: string
+}
+
+/** 本人安装的插件列表（createdAt 降序）。 */
+export function listPlugins() {
+  return request<Plugin[]>('/plugins')
+}
+
+/** 全站启用中的插件（enabled 且未被下架）。 */
+export function listActivePlugins() {
+  return request<Plugin[]>('/plugins/active')
+}
+
+/** 下发插件 JS 代码（文本）。失败/无权限返回空串。 */
+export function pluginCode(id: number) {
+  return requestText(`/plugins/${id}/code`)
+}
+
+/** 上传安装插件：.ts/.mts 由服务端 esbuild 转译。 */
+export async function installPluginFromFile(file: File): Promise<PluginInstallResult> {
+  const lang = /\.m?ts$/i.test(file.name) ? 'ts' : 'js'
+  const res = await uploadRaw(`/plugins/upload?lang=${lang}`, file)
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>
+  if (!res.ok) {
+    const msg = typeof data.error === 'string' ? data.error : '上传失败'
+    throw new Error(msg)
+  }
+  return {
+    plugin: data as unknown as Plugin,
+    updated: res.headers.get('X-Plugin-Updated') === 'true',
+    permsChanged: res.headers.get('X-Plugin-Perms-Changed') === 'true',
+    oldVersion: res.headers.get('X-Plugin-Old-Version') || undefined,
+  }
+}
+
+/** URL 安装插件（服务端做 SSRF 校验后拉取）。 */
+export async function installPluginFromUrl(url: string): Promise<PluginInstallResult> {
+  const data = await request<Record<string, unknown>>('/plugins/from-url', {
+    method: 'POST',
+    body: JSON.stringify({ url }),
+  })
+  return { plugin: data as unknown as Plugin, updated: false, permsChanged: false }
+}
+
+export function setPluginEnabled(id: number, enabled: boolean) {
+  return request<Plugin>(`/plugins/${id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) })
+}
+
+export function uninstallPlugin(id: number) {
+  return request<{ ok: boolean }>(`/plugins/${id}`, { method: 'DELETE' })
+}
+
+// ---- 插件数据 / AI（SDK v3/v4 宿主能力）----
+
+export const pluginDataApi = {
+  get: (pluginId: number, key: string) =>
+    request<{ value: string }>(`/plugins/${pluginId}/data`, {}, { key }),
+  set: (pluginId: number, key: string, value: string) =>
+    request<{ ok: boolean }>(`/plugins/${pluginId}/data`, { method: 'PUT', body: JSON.stringify({ key, value }) }),
+  remove: (pluginId: number, key: string) =>
+    request<{ ok: boolean }>(`/plugins/${pluginId}/data`, { method: 'DELETE' }, { key }),
+  keys: (pluginId: number) => request<{ keys: string[] }>(`/plugins/${pluginId}/data/keys`),
+}
+
+export interface AIMessage {
+  role: 'system' | 'user' | 'assistant'
+  content: string
+}
+
+export const aiApi = {
+  status: () => request<{ enabled: boolean; model: string }>('/ai/status'),
+  chat: (messages: AIMessage[]) => request<{ content: string }>('/ai/chat', { method: 'POST', body: JSON.stringify({ messages }) }),
+}
+
+// ---- 账号关系（SDK v5 宿主能力）----
+
+export function blockStatus(userId: number) {
+  return request<{ blocked: boolean }>(`/users/${userId}/block`)
+}
+
+export function blockUser(userId: number) {
+  return request<{ ok: boolean }>(`/users/${userId}/block`, { method: 'POST' })
+}
+
+export function unblockUser(userId: number) {
+  return request<{ ok: boolean }>(`/users/${userId}/block`, { method: 'DELETE' })
+}
+
+/** 仅自己删除消息（对方仍可见）。 */
+export function deleteOwnMessage(convId: number, messageId: number) {
+  return request<{ ok: boolean }>(`/conversations/${convId}/messages/${messageId}`, { method: 'DELETE' })
+}
+
+/** 举报消息。 */
+export function reportMessage(messageId: number, reason: string) {
+  return request<{ ok: boolean; duplicate?: boolean }>(`/messages/${messageId}/report`, {
+    method: 'POST',
+    body: JSON.stringify({ reason }),
+  })
 }

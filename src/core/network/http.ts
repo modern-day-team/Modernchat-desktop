@@ -86,3 +86,22 @@ export async function upload<T = unknown>(path: string, file: File | Blob, filen
   }
   return data as T
 }
+
+/** 文本响应下载（插件 JS 代码等）：带 Bearer，非 2xx 返回空串由调用方判失败。 */
+export async function requestText(path: string): Promise<string> {
+  const headers = new Headers()
+  Object.entries(CLIENT_HEADERS).forEach(([k, v]) => headers.set(k, v))
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  const res = await fetch(`${API_BASE}/api${path}`, { headers })
+  if (!res.ok) return ''
+  return res.text()
+}
+
+/** 字节流上传并返回原始响应（插件安装需要读 X-Plugin-* 响应头）。 */
+export async function uploadRaw(path: string, body: Blob | File): Promise<Response> {
+  const headers = new Headers()
+  headers.set('Content-Type', 'application/octet-stream')
+  Object.entries(CLIENT_HEADERS).forEach(([k, v]) => headers.set(k, v))
+  if (token) headers.set('Authorization', `Bearer ${token}`)
+  return fetch(`${API_BASE}/api${path}`, { method: 'POST', body, headers })
+}

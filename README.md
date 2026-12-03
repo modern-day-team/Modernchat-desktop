@@ -24,10 +24,13 @@ cd src-tauri; cargo check    # 仅检查 Rust 侧
 ```
 src/                 Vue 3 前端（扫码登录与聊天业务）
   core/network/      config / http / api / ws / attachment（mcattach 地址解析）/ uuid
-  composables/       useQrLogin（扫码）、useChat（聊天状态机）、useAttachment、media（图片压缩+录音）
+  core/plugin/       插件内核：permissions（权限映射）/ uiDesc（白名单校验）/ sandbox（沙箱引导）/ types
+  composables/       useQrLogin（扫码）、useChat（聊天状态机）、usePluginHost（插件宿主）、
+                     useAttachment、media（图片压缩+录音）
   components/        QrLogin、ChatView；chat/（ConvList / MessageBubble / ChatComposer /
                      ChatAvatar / ImageLightbox / ForwardDialog / SearchPanel /
-                     FavoritesDrawer / NewChatDialog）
+                     FavoritesDrawer / NewChatDialog / CallOverlay + callLogic）；
+                     plugin/（PluginDrawer / PluginPanel / DeclarativeNode）
 src-tauri/           Rust 侧（Tauri 2）
   tauri.conf.json    应用配置：productName / identifier / 窗口 / 打包图标 / CSP
   src/main.rs        Windows 下隐藏控制台，调用 lib::run()
@@ -46,9 +49,11 @@ src-tauri/           Rust 侧（Tauri 2）
 - **媒体消息**：图片发送前 canvas 压缩（最大边 1600 / webp，与主仓库同口径）、语音录制（60s 上限）、视频/文件经 `POST /upload` 上传后发 `chat` 帧；气泡按 `msgType` 渲染（图片灯箱预览、语音/视频原生控件、文件下载）。附件加载走 `mcattach://` 自定义协议——Rust 侧持钥匙串 token 代取 `/uploads`（WebView 标签带不了 Bearer），只放行站内附件路径
 - **消息操作**：引用回复、编辑（5 分钟内）、撤回、复制、收藏/取消（收藏夹抽屉）、转发到任意会话、表情回应（reaction 帧聚合）、群聊 @ 提及（输入 @ 弹成员候选，被 @ 高亮）、失败重发
 - **会话管理**：置顶/免打扰/归档（右键菜单，prefs 接口）、五档筛选（全部/未读/单聊/群聊/归档）、会话内搜索（本地过滤）与消息搜索（FULLTEXT，会话内/全局）、从列表移除
+- **一对一音视频通话**（WebRTC，站点开关控制）：主叫/被叫全流程（来电弹窗、接听、SDP/ICE 交换、挂断、超时/忙线/多端接听处理），媒体端到端、服务端只中继信令（契约 §3.3.1）
+- **插件宿主 v1**：与主仓库 §8 方案 A 同模型——沙箱 iframe（opaque origin + CSP 收敛 allowed_hosts + token 身份校验）、权限映射、描述式 UI 白名单渲染、侧栏面板列、自定义消息类型渲染、插件管理抽屉（上传/URL 安装/权限确认/启停/卸载）；SDK 覆盖 v1–v5 主线（全站页面 API 需路由支持，桌面端明确返回 unsupported）
 - **状态类**：typing（2s 节流 + 3s 过期）、在线状态（presence）、单聊送达回执、多端已读同步、每会话草稿保留、群成员昵称缓存、`message_admin_deleted` 就地移除
 
-**尚未接入**：一对一音视频通话（WebRTC 信令契约已就绪）、收藏跳转定位到具体消息、群公告/群文件面板。
+**尚未接入**：收藏跳转定位到具体消息、群公告/群文件面板、插件注册的右键消息动作（宿主 API 已就绪，菜单入口待接）。
 
 ## 视觉约定
 
