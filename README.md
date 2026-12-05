@@ -44,7 +44,7 @@ src-tauri/           Rust 侧（Tauri 2）
 
 ## 已实现功能
 
-扫码登录后进入完整聊天界面：会话列表（置顶/免打扰/归档/筛选/未读红点）→ 选会话看历史（游标分页 + 向上翻页）→ 发文本/图片/语音/视频/文件消息 → WS 实时收发。发送用 optimistic 入列 + `clientMsgId` 去重替换；WS 25s 心跳 + 8s pong 超时 + 指数退避重连（重连后自动补齐会话列表与增量消息）。`kicked` 帧清本地 token 并回登录页。
+扫码登录（账号开启两步验证时补输验证器/邮箱验证码）后进入完整聊天界面：会话列表（置顶/免打扰/归档/筛选/未读红点）→ 选会话看历史（游标分页 + 向上翻页）→ 发文本/图片/语音/视频/文件消息 → WS 实时收发。发送用 optimistic 入列 + `clientMsgId` 去重替换；WS 25s 心跳 + 8s pong 超时 + 指数退避重连（重连后自动补齐会话列表与增量消息）。`kicked` 帧清本地 token 并回登录页。
 
 - **媒体消息**：图片发送前 canvas 压缩（最大边 1600 / webp，与主仓库同口径）、语音录制（60s 上限）、视频/文件经 `POST /upload` 上传后发 `chat` 帧；气泡按 `msgType` 渲染（图片灯箱预览、语音/视频原生控件、文件下载）。附件加载走 `mcattach://` 自定义协议——Rust 侧持钥匙串 token 代取 `/uploads`（WebView 标签带不了 Bearer），只放行站内附件路径
 - **消息操作**：引用回复、编辑（5 分钟内）、撤回、复制、收藏/取消（收藏夹抽屉）、转发到任意会话、表情回应（reaction 帧聚合）、群聊 @ 提及（输入 @ 弹成员候选，被 @ 高亮）、失败重发
@@ -57,7 +57,7 @@ src-tauri/           Rust 侧（Tauri 2）
 
 ## 视觉约定
 
-`src/assets/main.css` 的 `--mc-*` 令牌与主仓库 `docs/UI设计方案.md` §3.0 跨端色板一致；组件只引用令牌，不硬编码色值/圆角/字号。
+`src/assets/main.css` 的 `--mc-*` 令牌与主仓库 `docs/frontend/UI设计方案.md` §3.0 跨端色板一致；组件只引用令牌，不硬编码色值/圆角/字号。
 
 ## 架构约定
 
@@ -81,7 +81,7 @@ src-tauri/           Rust 侧（Tauri 2）
 
 当前已接入扫码登录与聊天闭环；后续按能力清单继续扩展。接入时需要决定：
 
-- **接入契约**：先读主仓库 `docs/客户端接入指南.md`（唯一真源）；`AGENTS.md` 是本地协作契约，不进远端。
+- **接入契约**：先读主仓库 `docs/ops/客户端接入指南.md`（唯一真源）；`AGENTS.md` 是本地协作契约，不进远端。
 - **认证**：REST 一律 `Authorization: Bearer`（主仓库已按 `FRONTEND_URL` 开启 CORS，REST 不认 cookie）；token 存 Tauri 安全存储。桌面端走二维码登录：`/auth/qr/start` → `status` 轮询 → `confirmed`，由手机端 `/auth/qr/confirm` 确认。
 - **客户端标识**：REST 带 `X-Client-Platform: desktop` / `X-Client-Type: tauri` / `X-Client-Version`，WS 握手带同名 query；服务端据此在会话列表区分设备。
 - **实时链路**：WS `/ws?token=&platform=desktop&clientType=tauri&appVersion=...`；Origin 白名单（`FRONTEND_URL`）需加入 `http://localhost:1420`（dev）与 `https://tauri.localhost`（Windows 生产）/ `tauri://localhost`（macOS），否则握手被拒。收到 `kicked` 帧立即清 token 断线。
