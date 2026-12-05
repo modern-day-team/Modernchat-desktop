@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { nextTick, ref, watch } from 'vue'
+
 import { useQrLogin } from '../composables/useQrLogin'
 
 const emit = defineEmits<{ (e: 'logged-in'): void }>()
@@ -16,6 +18,19 @@ const {
   submitCode,
   requestEmailCode,
 } = useQrLogin(() => emit('logged-in'))
+
+/** 进入第二因子步骤自动聚焦输入框，键盘用户无需再点一次 */
+const codeInput = ref<HTMLInputElement | null>(null)
+watch(state, (s) => {
+  if (s === 'twofa') void nextTick(() => codeInput.value?.focus())
+})
+
+/** 输入法组合中的 Enter 是选词，不当作提交 */
+function onCodeEnter(e: KeyboardEvent) {
+  if (e.isComposing) return
+  e.preventDefault()
+  void submitCode()
+}
 </script>
 
 <template>
@@ -26,6 +41,7 @@ const {
       <p class="qr__message">{{ message }}</p>
       <form class="qr__twofa" @submit.prevent="submitCode">
         <input
+          ref="codeInput"
           v-model="code"
           class="qr__input"
           type="text"
@@ -34,6 +50,7 @@ const {
           maxlength="9"
           placeholder="6 位验证码或 8 位恢复码"
           :disabled="submitting"
+          @keydown.enter="onCodeEnter"
         />
         <button class="qr__submit" type="submit" :disabled="submitting || !code.trim()">
           {{ submitting ? '验证中…' : '验证' }}
@@ -57,7 +74,9 @@ const {
       <div v-else class="qr__placeholder">{{ state === 'loading' ? '生成中…' : '—' }}</div>
       <p class="qr__message">{{ message }}</p>
       <p v-if="state === 'ready'" class="qr__hint num">有效期 {{ secondsLeft }} 秒</p>
-      <button class="qr__retry" type="button" @click="start">重新生成</button>
+      <button class="qr__retry" type="button" :disabled="state === 'loading'" @click="start">
+        {{ state === 'loading' ? '生成中…' : '重新生成' }}
+      </button>
     </template>
   </section>
 </template>
