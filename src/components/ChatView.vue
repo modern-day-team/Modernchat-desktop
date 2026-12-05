@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { createPluginHost } from '../composables/usePluginHost'
 import { useChat } from '../composables/useChat'
@@ -148,7 +148,23 @@ const showPluginDrawer = ref(false)
 /** 自定义消息类型渲染缓存：messageId → 插件返回的描述（null = 默认渲染） */
 const customRenders = ref<Record<number, PanelDesc | null>>({})
 
+/** Esc 关闭最上层弹层：预览 → 转发 → 新建 → 搜索 → 收藏 → 插件 → 编辑条。 */
+function closeTopLayer() {
+  if (previewSrc.value) previewSrc.value = null
+  else if (forwardTarget.value) forwardTarget.value = null
+  else if (showNewChat.value) showNewChat.value = false
+  else if (showSearch.value) showSearch.value = false
+  else if (showFavorites.value) showFavorites.value = false
+  else if (showPluginDrawer.value) showPluginDrawer.value = false
+  else if (editingId.value !== null) editingId.value = null
+}
+
+function onWindowKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') closeTopLayer()
+}
+
 onMounted(() => {
+  window.addEventListener('keydown', onWindowKeydown)
   void initAttachmentProxy()
   start()
   void listFriends().then((list) => {
@@ -162,6 +178,8 @@ onMounted(() => {
   void host.start()
   chat.addFrameListener((frame) => host.handleBroadcastFrame(frame))
 })
+
+onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
 
 /** 消息区滚动： stayedBottom 时常驻底部；向上翻页时保持视觉位置。 */
 async function scrollBottom() {
@@ -236,15 +254,30 @@ function onMedia(msgType: 'image' | 'audio', blob: Blob, filename: string) {
 }
 
 // ---- 消息菜单动作 ----
+const editInput = ref<HTMLInputElement | null>(null)
 function beginEdit(m: Message) {
   editingId.value = m.id
   editingText.value = m.content
 }
+// 编辑条出现即聚焦并全选，直接改写不用再点一次
+watch(editingId, (id) => {
+  if (id === null) return
+  void nextTick(() => {
+    editInput.value?.focus()
+    editInput.value?.select()
+  })
+})
 
 function commitEdit() {
   if (editingId.value === null) return
   editMessage(editingId.value, editingText.value)
   editingId.value = null
+}
+
+/** 编辑条 Enter 保存：输入法组合中的 Enter 是选词，不提交 */
+function onEditEnter(e: KeyboardEvent) {
+  if (e.isComposing) return
+  commitEdit()
 }
 
 function openPreview(m: Message) {
@@ -399,7 +432,12 @@ async function onScrollTop() {
 
         <!-- 编辑条：编辑中文本消息 -->
         <div v-if="editingId !== null" class="chat__editbar">
-          <input v-model="editingText" class="chat__edit-input" @keyup.enter="commitEdit" />
+          <input
+            ref="editInput"
+            v-model="editingText"
+            class="chat__edit-input"
+            @keydown.enter="onEditEnter"
+          />
           <button type="button" class="chat__link" @click="commitEdit">保存</button>
           <button type="button" class="chat__link" @click="editingId = null">取消</button>
         </div>
@@ -423,6 +461,7 @@ async function onScrollTop() {
       <div v-else class="chat__placeholder">
         <p>选择一个会话开始聊天</p>
         <p class="chat__placeholder-sub">支持文本、图片、语音、视频消息；右键会话可置顶/免打扰/归档</p>
+        <button type="button" class="chat__placeholder-btn" @click="showNewChat = true">新建会话</button>
       </div>
     </main>
 
@@ -482,7 +521,7 @@ async function onScrollTop() {
 .chat {
   display: grid;
   grid-template-columns: 280px 1fr;
-  height: 100vh;
+  height: 100%;
   color: var(--mc-text);
   background: var(--mc-bg-page);
 }
@@ -593,6 +632,21 @@ async function onScrollTop() {
 
 .chat__placeholder-sub {
   font-size: var(--mc-fs-sm);
+}
+
+.chat__placeholder-btn {
+  margin-top: 14px;
+  padding: 8px 20px;
+  border: none;
+  border-radius: var(--mc-radius-sm);
+  background: var(--mc-brand);
+  color: #fff;
+  font-size: var(--mc-fs-body);
+  cursor: pointer;
+}
+
+.chat__placeholder-btn:hover {
+  background: var(--mc-brand-hover);
 }
 
 .chat__typing {

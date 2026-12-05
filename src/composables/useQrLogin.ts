@@ -151,6 +151,8 @@ export function useQrLogin(onLoggedIn: () => void) {
       onLoggedIn()
     } catch (err) {
       submitError.value = err instanceof ApiError ? err.message : '验证失败，请重试'
+      // 验证码一次性：失败后清空，避免把旧码再提交一次白扣次数
+      code.value = ''
     } finally {
       submitting.value = false
     }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 
 import { compressImage, VoiceRecorder } from '../../composables/media'
 import {
@@ -29,6 +29,7 @@ const emit = defineEmits<{
 }>()
 
 const imageInput = ref<HTMLInputElement | null>(null)
+const inputEl = ref<HTMLTextAreaElement | null>(null)
 const recording = ref(false)
 const recSeconds = ref(0)
 const recorder = new VoiceRecorder()
@@ -45,6 +46,8 @@ const mentionKw = ref('')
 /** 已选中的成员 id（发送时随帧带上，正文被删的自动剔除） */
 const mentionIds = ref<number[]>([])
 const mentionStart = ref(-1)
+/** 键盘导航当前高亮的候选下标 */
+const mentionIndex = ref(0)
 
 const mentionCandidates = computed(() =>
   props.members.filter((m) => {
@@ -54,17 +57,27 @@ const mentionCandidates = computed(() =>
   }),
 )
 
+/** 输入框随内容增高（上限 120px），避免长文本只能内滚 */
+function autoGrow() {
+  const el = inputEl.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${Math.min(el.scrollHeight, 120)}px`
+}
+
 function onInput() {
   emit('typing')
+  autoGrow()
   if (props.conv?.type !== 2) return
   // 光标前最近的 @：以 @ 起始位置到光标的内容作为过滤词
-  const el = document.activeElement as HTMLTextAreaElement | null
+  const el = inputEl.value
   if (!el) return
   const upto = text.value.slice(0, el.selectionStart ?? text.value.length)
   const at = upto.lastIndexOf('@')
   if (at >= 0 && !/\s/.test(upto.slice(at + 1))) {
     mentionStart.value = at
     mentionKw.value = upto.slice(at + 1)
+    mentionIndex.value = 0
     mentionPopup.value = true
   } else {
     mentionPopup.value = false
@@ -72,14 +85,56 @@ function onInput() {
 }
 
 function pickMention(m: ConversationMember) {
-  const el = document.activeElement as HTMLTextAreaElement | null
+  const el = inputEl.value
   const cursor = el?.selectionStart ?? text.value.length
   const name = `${m.user.nickname} `
   const next = text.value.slice(0, mentionStart.value) + '@' + name + text.value.slice(cursor)
+  const caret = mentionStart.value + 1 + name.length
   text.value = next
   if (!mentionIds.value.includes(m.userId)) mentionIds.value = [...mentionIds.value, m.userId]
   mentionPopup.value = false
   mentionKw.value = ''
+  // 选完继续输入：回焦并落光标到「@昵称 」之后
+  void nextTick(() => {
+    const box = inputEl.value
+    if (!box) return
+    box.focus()
+    box.setSelectionRange(caret, caret)
+    autoGrow()
+  })
+}
+
+/** 键盘：@ 候选上下选择 + Enter 确认；普通 Enter 发送（输入法组合中不发送）。 */
+function onKeydown(e: KeyboardEvent) {
+  const list = mentionPopup.value ? mentionCandidates.value.slice(0, 8) : []
+  if (list.length) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      mentionIndex.value = (mentionIndex.value + 1) % list.length
+      return
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      mentionIndex.value = (mentionIndex.value - 1 + list.length) % list.length
+      return
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      mentionPopup.value = false
+      return
+    }
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault()
+      pickMention(list[Math.min(mentionIndex.value, list.length - 1)])
+      return
+    }
+  }
+  if (e.key === 'Enter' && !e.shiftKey) {
+    // 中文输入法选词时的 Enter 不能当发送
+    if (e.isComposing) return
+    e.preventDefault()
+    send()
+  }
 }
 
 // ---- 发送 ----
@@ -94,6 +149,11 @@ function send() {
   emit('send', content, active)
   mentionIds.value = []
   mentionPopup.value = false
+  // 发送后保持输入焦点，连续聊天不用再点一次输入框
+  void nextTick(() => {
+    inputEl.value?.focus()
+    autoGrow()
+  })
 }
 
 // ---- 图片 ----
@@ -156,7 +216,14 @@ watch(
     }
     mentionPopup.value = false
     mentionIds.value = []
+    void nextTick(autoGrow)
   },
+)
+
+// 草稿由父组件写入（发送后被清空），同步回落输入框高度
+watch(
+  () => props.draft,
+  () => void nextTick(autoGrow),
 )
 
 const replyPreview = computed(() => {
@@ -173,15 +240,22 @@ const replyPreview = computed(() => {
       <span>引用 {{ replyTarget.senderId === myId ? '我' : '' }}：{{ replyPreview }}</span>
       <button type="button" @click="emit('clear-reply')">取消</button>
     </div>
+    <div v-if="recording" class="composer__rec" role="status">
+      <span class="composer__rec-dot" aria-hidden="true" />
+      录音中 {{ recSeconds }}s · 再次点击 🎙 结束并发送
+    </div>
+    <p v-if="uploading" class="composer__hint" role="status">正在上传，完成后自动发送…</p>
     <p v-if="error" class="composer__error">{{ error }}</p>
 
     <!-- @ 候选浮层 -->
     <div v-if="mentionPopup && mentionCandidates.length" class="composer__mentions">
       <button
-        v-for="m in mentionCandidates.slice(0, 8)"
+        v-for="(m, i) in mentionCandidates.slice(0, 8)"
         :key="m.userId"
         type="button"
+        :class="{ 'is-active': i === mentionIndex }"
         @mousedown.prevent="pickMention(m)"
+        @mouseenter="mentionIndex = i"
       >
         @{{ m.user.nickname }}
         <span v-if="m.role !== 'member'" class="composer__role">{{ m.role === 'owner' ? '群主' : '管理员' }}</span>
@@ -199,12 +273,13 @@ const replyPreview = computed(() => {
         @click="toggleRecord"
       >🎙</button>
       <textarea
+        ref="inputEl"
         v-model="text"
         class="composer__input"
         rows="1"
-        placeholder="输入消息…（群聊输入 @ 提及成员）"
+        placeholder="输入消息…（Enter 发送，Shift+Enter 换行）"
         @input="onInput"
-        @keydown.enter.exact.prevent="send"
+        @keydown="onKeydown"
         @blur="mentionPopup = false"
       />
       <button
@@ -326,6 +401,35 @@ const replyPreview = computed(() => {
   color: var(--mc-danger);
 }
 
+.composer__hint {
+  margin: 8px 16px 0;
+  font-size: var(--mc-fs-sm);
+  color: var(--mc-text-faint);
+}
+
+.composer__rec {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 16px 0;
+  font-size: var(--mc-fs-sm);
+  color: var(--mc-danger);
+}
+
+.composer__rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--mc-danger);
+  animation: pulse 1.2s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer__rec-dot {
+    animation: none;
+  }
+}
+
 .composer__mentions {
   position: absolute;
   bottom: calc(100% - 4px);
@@ -350,7 +454,8 @@ const replyPreview = computed(() => {
   cursor: pointer;
 }
 
-.composer__mentions button:hover {
+.composer__mentions button:hover,
+.composer__mentions button.is-active {
   background: var(--mc-bg-page);
   color: var(--mc-brand);
 }

@@ -1,5 +1,13 @@
 # 更新日志
 
+## [未发布-UX 打磨]
+
+- feat(ux)：启动态——钥匙串令牌恢复完成前显示恢复占位，不再先闪一屏登录二维码、也不再提前发起 `qr/start`；版本升级提示改为布局内条幅，不再 fixed 遮挡会话头（`ChatView` 高度随父级 flex 自适应）
+- feat(ux)：输入区——中文输入法组合中的 Enter 不再误发送（`isComposing` 判定）；发送后保持输入焦点；输入框随内容自动增高（≤120px）；群聊 `@` 候选支持 ↑/↓ 选择、Enter 确认、Esc 关闭，并高亮当前项；录音期间显示实时计时条，上传期间显示「正在上传」
+- fix(chat)：发送成功后才清空当前会话草稿——此前输入框文字发送后仍残留（断线失败时保留原文可直接重试）
+- feat(ux)：消息编辑条打开即聚焦并全选，Enter 提交同样规避输入法组合；Esc 按「图片预览 → 转发 → 新建 → 搜索 → 收藏 → 插件抽屉 → 编辑条」顺序逐层关闭；空会话占位新增「新建会话」入口
+- feat(ux)：2FA 验证码输入自动聚焦、验证失败清空重试（避免重复消耗 5 次尝试）、二维码「重新生成」生成中禁用
+
 ## [未发布-同步主仓库]
 
 - fix(auth)：扫码登录补齐两步验证第二因子——主仓库登录链路已强制 2FA，账号开启后 `qr/status` 的 `confirmed` 不再下发 token 而是 `{twofa:true, ticket, method}`（二维码票据同时作废），原实现只认 `token` 会一轮空转到过期；`useQrLogin` 新增 `twofa` 状态（停轮询、保存票据与方式）、`submitCode`（`POST /auth/2fa/verify`，服务端中文错误直显）与 `requestEmailCode`（`POST /auth/2fa/email-code`，60s 冷却倒计时），`QrLogin.vue` 增加验证码输入（6 位验证码 / 8 位恢复码）与邮箱发码按钮；`api.ts` 的 `QrStatus` 扩展 `twofa/ticket/method` 并新增 `twofaVerify`、`twofaEmailCode`

@@ -166,4 +166,21 @@ describe('useChat', () => {
     })
     expect(chat.messages.value[0]?.reactions).toEqual([{ emoji: '🎉', count: 1, mine: true }])
   })
+
+  it('发送成功才清草稿，发送失败保留原文供重试', async () => {
+    const chat = useChat(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+
+    ws.send.mockReturnValue(true)
+    chat.saveDraft(1, '你好')
+    chat.sendText('你好')
+    expect(chat.draftOf(1)).toBe('')
+
+    // 断线时 ws.send 返回 false：原文必须留在输入框里
+    ws.send.mockReturnValue(false)
+    chat.saveDraft(1, '重试内容')
+    chat.sendText('重试内容')
+    expect(chat.draftOf(1)).toBe('重试内容')
+  })
 })

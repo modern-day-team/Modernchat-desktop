@@ -425,23 +425,28 @@ export function useChat(
 
   function sendText(content: string) {
     const text = content.trim()
-    if (!text || activeId.value === null) return
-    if (!pushAndSend(activeId.value, 'text', text)) {
+    const convId = activeId.value
+    if (!text || convId === null) return
+    if (!pushAndSend(convId, 'text', text)) {
       showError('连接已断开，请稍后重试')
       return
     }
     replyTarget.value = null
+    // 发出后才清草稿：断线失败时保留原文，用户可直接重试
+    saveDraft(convId, '')
   }
 
   /** 群聊 @ 提及发送：sendText 的带提及版本。 */
   function sendWithMentions(content: string, mentionIds: number[]) {
     const text = content.trim()
-    if (!text || activeId.value === null) return
-    if (!pushAndSend(activeId.value, 'text', text, { mentions: mentionIds })) {
+    const convId = activeId.value
+    if (!text || convId === null) return
+    if (!pushAndSend(convId, 'text', text, { mentions: mentionIds })) {
       showError('连接已断开，请稍后重试')
       return
     }
     replyTarget.value = null
+    saveDraft(convId, '')
   }
 
   /** 发送媒体消息（content 为上传接口返回的站内地址）。 */
