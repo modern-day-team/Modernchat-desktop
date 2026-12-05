@@ -9,10 +9,17 @@ export interface QrStart {
   expiresAt: string
 }
 
+/** 第二因子方式（与主仓库 user.TwofaMethod 对齐：app = 验证器，email = 邮箱码）。 */
+export type TwofaMethod = 'app' | 'email'
+
 export interface QrStatus {
   status: 'pending' | 'confirmed' | 'expired'
   token?: string
   user?: unknown
+  /** 账号开启 2FA 时：confirmed 不带 token，改为下发一次性票据与验证方式。 */
+  twofa?: boolean
+  ticket?: string
+  method?: TwofaMethod
 }
 
 /** 发起扫码会话（公开接口）。票据仅存 body，不进 URL/日志。 */
@@ -31,6 +38,22 @@ export function qrStatus(ticket: string) {
 /** 二维码内容：手机端扫此链接后提取票据并调用 confirm。 */
 export function qrPayload(ticket: string) {
   return `${QR_BASE.replace(/\/$/, '')}/app/qr/${ticket}`
+}
+
+/** 扫码登录的第二因子：票据 5 分钟、最多 5 次；6 位 = TOTP/邮箱码，8 位十六进制 = 恢复码。 */
+export function twofaVerify(ticket: string, code: string) {
+  return request<{ token: string; user: unknown }>('/auth/2fa/verify', {
+    method: 'POST',
+    body: JSON.stringify({ ticket, code }),
+  })
+}
+
+/** 登录期邮箱验证码（仅 method=email）：60s 冷却，冷却期内仍返回剩余秒数。 */
+export function twofaEmailCode(ticket: string) {
+  return request<{ ok: boolean; cooldownSeconds: number }>('/auth/2fa/email-code', {
+    method: 'POST',
+    body: JSON.stringify({ ticket }),
+  })
 }
 
 // ---- 当前用户 ----

@@ -1,5 +1,12 @@
 # 更新日志
 
+## [未发布-同步主仓库]
+
+- fix(auth)：扫码登录补齐两步验证第二因子——主仓库登录链路已强制 2FA，账号开启后 `qr/status` 的 `confirmed` 不再下发 token 而是 `{twofa:true, ticket, method}`（二维码票据同时作废），原实现只认 `token` 会一轮空转到过期；`useQrLogin` 新增 `twofa` 状态（停轮询、保存票据与方式）、`submitCode`（`POST /auth/2fa/verify`，服务端中文错误直显）与 `requestEmailCode`（`POST /auth/2fa/email-code`，60s 冷却倒计时），`QrLogin.vue` 增加验证码输入（6 位验证码 / 8 位恢复码）与邮箱发码按钮；`api.ts` 的 `QrStatus` 扩展 `twofa/ticket/method` 并新增 `twofaVerify`、`twofaEmailCode`
+- docs：同步主仓库项目树治理 Phase 1 的文档分域路径——`docs/UI设计方案.md` → `docs/frontend/`、`docs/客户端接入指南.md` → `docs/ops/`、`docs/后端需求规格.md` → `docs/backend/`、`docs/项目组架构与集成.md` → `docs/architecture/`；`AGENTS.md` 的 `proto.ts` 行号校准为 `241-434`
+- chore(契约)：核对 `contracts/ws-frames.json` 与主仓库副本一致（SHA-256 相同，无需变更）；主仓库新增的 `rest-samples.json` 目前无桌面端消费方，按主仓库 `contracts/README.md` 约定仅同步 WS 金样本
+- note(接口)：主仓库 `refactor/restful-members-ops`（群成员/运维/更新 RESTful 端点）尚未合并进 main，桌面端继续使用旧动作端点（deprecated 别名）；待主仓库合并后再跟进 `POST/PUT/DELETE/PATCH /conversations/:id/members[/:userId]`、`PUT .../owner`、`POST .../invite-links`
+
 ## [未发布-通话与插件]
 
 - feat(call)：一对一音视频通话（WebRTC，契约 §3.3.1）——`callLogic.ts` 纯逻辑（帧过滤 callId+角色+状态规则、ended 呈现决策、时长格式化，12 个单测与主仓库 logic.test.ts 同口径）+ `CallOverlay.vue` 自包含 Teleport 组件（来电弹窗/通话悬浮窗/本地预览/静音/摄像头开关/结束面板）；ICE 配置经 `/api/call/config`（带 Bearer）获取；`useChat` 增加 call.* 帧旁路与 `WsClient.onDisconnect` 钩子（断连立即清理通话态）；入口按钮按 `site.callEnabled` 显隐；`WsClient.send` 帧旁路新增 `addFrameListener` 多监听
