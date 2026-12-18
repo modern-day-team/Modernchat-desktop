@@ -1,5 +1,11 @@
 # 更新日志
 
+## [未发布-Agent 流式与审批]
+
+- feat(agent)：`useChat` 消费全部 Agent 下行帧——`agent_start` 创建流式临时气泡（`clientMsgId=ar-<runId>` 与服务端最终消息对齐），`agent_delta` 按 `(runId, seq)` 去重拼接，`agent_end` 收尾（最终 `message` 帧到达时替换临时气泡并清理该 run 的审批态），`agent_error` 支持 run 级（移除无内容气泡或保留带 messageId 的部分回复）与 invoke 级（按 `clientMsgId` 标记乐观消息失败并提示）；`agent_tool_call`/`agent_approval` 维护审批卡片状态，`approveAgent` 发送 `{type:'agent.approve', decision}`；新增 `listConvAgents` 拉取会话 Agent 昵称/头像色（缺失时回退 `Agent`）
+- feat(ui)：`ChatView` 渲染 Agent 审批卡片（工具、风险等级、参数摘要、批准/拒绝按钮与状态标签，终态只读展示）；`MessageBubble` 支持流式气泡「正在生成… / 生成中…」并在流式期间隐藏操作菜单
+- test：新增 3 个单测覆盖流式去重拼接与最终替换、审批创建/提交/终态/运行结束自动取消、invoke 级失败标记
+
 ## [未发布-多端兼容与修复]
 
 - feat(e2ee)：适配主仓库 E2EE 默认开启（`conversations.e2ee_enabled` 默认 1 + 服务端托管会话密钥）——新增 `src/core/crypto/e2ee.ts`（与主仓库 `web/src/core/crypto/message.ts` 同口径：`enc1.` + base64url、AES-256-GCM、AAD `mc-e2ee|<convId>|<purpose>`）与 11 项单测；`useChat` 通过 `GET /api/e2ee/conversations/:id/key` 取托管密钥并缓存，发送前加密（文本/编辑/转发/重发/媒体全走同一入口，加密失败显示「加密失败，消息未发送」且保留草稿，绝不降级明文），入站/历史/增量密文异步解密回填，解密中与失败均有占位（不把 `enc1.` 当文本或媒体地址）；加密会话媒体地址上报 `protected-urls` 防 GC；处理 `e2ee_state` 帧切换开关；会话列表 `lastMessageType=encrypted` 显示「[加密消息]」

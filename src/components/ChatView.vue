@@ -59,6 +59,7 @@ const {
   searching,
   lastError,
   uploadCount,
+  activeApprovals,
   start,
   openConversation,
   loadMore,
@@ -70,6 +71,7 @@ const {
   editMessage,
   toggleReaction,
   forwardMessage,
+  approveAgent,
   toggleFavorite,
   isFavorited,
   runSearch,
@@ -357,6 +359,33 @@ async function onScrollTop() {
     el.scrollTop = el.scrollHeight - prevHeight + el.scrollTop
   }
 }
+function approvalRiskLabel(risk: string): string {
+  switch (risk) {
+    case 'read':
+      return '读取'
+    case 'write':
+      return '写入'
+    case 'external':
+      return '外部调用'
+    default:
+      return risk || '未知'
+  }
+}
+
+function approvalStatusLabel(status: string): string {
+  switch (status) {
+    case 'approved':
+      return '已批准'
+    case 'rejected':
+      return '已拒绝'
+    case 'timeout':
+      return '已超时'
+    case 'canceled':
+      return '已取消'
+    default:
+      return status
+  }
+}
 </script>
 
 <template>
@@ -433,6 +462,40 @@ async function onScrollTop() {
             @resend="resend(m)"
             @preview="openPreview(m)"
           />
+
+          <!-- Agent 工具审批卡片（agent_tool_call / agent_approval 驱动） -->
+          <div v-if="activeApprovals.length" class="chat__approvals">
+            <div
+              v-for="a in activeApprovals"
+              :key="a.approvalId"
+              class="approval"
+              :class="{ 'is-done': a.status !== 'pending' }"
+            >
+              <div class="approval__head">
+                <strong>Agent 工具审批</strong>
+                <span class="approval__risk" :class="`risk-${a.risk}`">{{ approvalRiskLabel(a.risk) }}</span>
+              </div>
+              <div class="approval__tool"><code>{{ a.tool }}</code></div>
+              <pre class="approval__args">{{ a.argsSummary || '—' }}</pre>
+              <div v-if="a.status === 'pending'" class="approval__actions">
+                <button
+                  type="button"
+                  class="approval__btn is-primary"
+                  @click="approveAgent(a.convId, a.approvalId, 'approve')"
+                >
+                  批准
+                </button>
+                <button
+                  type="button"
+                  class="approval__btn is-danger"
+                  @click="approveAgent(a.convId, a.approvalId, 'reject')"
+                >
+                  拒绝
+                </button>
+              </div>
+              <span v-else class="approval__status">{{ approvalStatusLabel(a.status) }}</span>
+            </div>
+          </div>
         </div>
 
         <!-- 编辑条：编辑中文本消息 -->
@@ -686,5 +749,90 @@ async function onScrollTop() {
   color: var(--mc-link);
   cursor: pointer;
   font-size: var(--mc-fs-sm);
+}
+</style>
+
+<style scoped>
+.chat__approvals {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0 8px;
+  max-width: 520px;
+}
+
+.approval {
+  padding: 10px 12px;
+  border: 1px solid var(--mc-brand);
+  border-radius: var(--mc-radius-md);
+  background: var(--mc-bg-container);
+  font-size: var(--mc-fs-sm);
+}
+
+.approval.is-done {
+  border-color: var(--mc-hairline);
+  opacity: 0.85;
+}
+
+.approval__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.approval__risk {
+  padding: 1px 6px;
+  border-radius: var(--mc-radius-pill);
+  background: var(--mc-bg-raised);
+  color: var(--mc-text-muted);
+  font-size: 11px;
+}
+
+.approval__risk.risk-write,
+.approval__risk.risk-external {
+  color: var(--mc-danger);
+}
+
+.approval__args {
+  margin: 6px 0;
+  padding: 6px 8px;
+  border-radius: var(--mc-radius-sm);
+  background: var(--mc-bg-raised);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  max-height: 140px;
+  overflow: auto;
+}
+
+.approval__actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.approval__btn {
+  padding: 6px 14px;
+  border: none;
+  border-radius: var(--mc-radius-sm);
+  cursor: pointer;
+  font-size: var(--mc-fs-sm);
+}
+
+.approval__btn.is-primary {
+  background: var(--mc-brand);
+  color: #fff;
+}
+
+.approval__btn.is-danger {
+  background: var(--mc-bg-raised);
+  color: var(--mc-danger);
+}
+
+.approval__status {
+  color: var(--mc-text-muted);
+  font-size: 12px;
 }
 </style>

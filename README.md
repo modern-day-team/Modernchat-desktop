@@ -48,14 +48,14 @@ src-tauri/           Rust 侧（Tauri 2）
 
 - **媒体消息**：图片发送前 canvas 压缩（最大边 1600 / webp，与主仓库同口径）、语音录制（60s 上限）、视频/文件经 `POST /upload` 上传后发 `chat` 帧；气泡按 `msgType` 渲染（图片灯箱预览、语音/视频原生控件、文件下载）。附件加载走 `mcattach://` 自定义协议——Rust 侧持钥匙串 token 代取 `/uploads`（WebView 标签带不了 Bearer），只放行站内附件路径
 - **E2EE（主仓库默认开启）**：会话密钥由主仓库托管（`GET /api/e2ee/conversations/:id/key` 返回 `key`），文本/媒体消息按 AES-256-GCM + AAD `mc-e2ee|<convId>|<purpose>` 加密为 `enc1.` 信封发送，入站/历史密文异步解密；解密中/失败显示占位，绝不把密文当明文或媒体地址；加密失败不降级明文；加密媒体地址上报 `protected-urls` 防 GC；`e2ee_state` 帧同步开关；`lastMessageType=encrypted` 预览为「[加密消息]」
-- **Agent 消息兼容**：`message` 帧 `from.kind=agent` 与历史 `senderKind=agent` 按 Agent 身份展示；E2EE 端侧 Agent 信封在本地解密后还原为 Agent 气泡；`agent_*` 流式帧当前安全忽略（仅展示最终消息）
+- **Agent 消息与流式气泡**：`message` 帧 `from.kind=agent` 与历史 `senderKind=agent` 按 Agent 身份展示；E2EE 端侧 Agent 信封本地解码后还原为 Agent 气泡；`agent_start/delta/end/error` 按 `(runId, seq)` 去重拼接流式气泡（最终 `message` 帧 `ar-<runId>` 替换临时气泡），`agent_tool_call/agent_approval` 渲染审批卡片并支持批准/拒绝（发送 `agent.approve`）；invoke 级失败按 `clientMsgId` 标记失败并提示
 - **消息操作**：引用回复、编辑（5 分钟内）、撤回、复制、收藏/取消（收藏夹抽屉）、转发到任意会话、表情回应（reaction 帧聚合）、群聊 @ 提及（输入 @ 弹成员候选，被 @ 高亮）、失败重发
 - **会话管理**：置顶/免打扰/归档（右键菜单，prefs 接口）、五档筛选（全部/未读/单聊/群聊/归档）、会话内搜索（本地过滤）与消息搜索（FULLTEXT，会话内/全局）、从列表移除
 - **一对一音视频通话**（WebRTC，站点开关控制）：主叫/被叫全流程（来电弹窗、接听、SDP/ICE 交换、挂断、超时/忙线/多端接听处理），媒体端到端、服务端只中继信令（契约 §3.3.1）
 - **插件宿主 v1**：与主仓库 §8 方案 A 同模型——沙箱 iframe（opaque origin + CSP 收敛 allowed_hosts + token 身份校验）、权限映射、描述式 UI 白名单渲染、侧栏面板列、自定义消息类型渲染、插件管理抽屉（上传/URL 安装/权限确认/启停/卸载）；SDK 覆盖 v1–v5 主线（全站页面 API 需路由支持，桌面端明确返回 unsupported）
 - **状态类**：typing（2s 节流 + 3s 过期）、在线状态（presence）、单聊送达回执、多端已读同步、每会话草稿保留、群成员昵称缓存、`message_admin_deleted` 就地移除
 
-**尚未接入**：收藏跳转定位到具体消息、群公告/群文件面板、插件注册的右键消息动作（宿主 API 已就绪，菜单入口待接）、`agent_*` 流式气泡与审批卡片。
+**尚未接入**：收藏跳转定位到具体消息、群公告/群文件面板、插件注册的右键消息动作（宿主 API 已就绪，菜单入口待接）、Agent 管理与触发入口（当前仅消费 Web/API 侧发起的 `agent_*` 帧，提供流式气泡、取消提示与审批卡片）。
 
 ## 视觉约定
 

@@ -16,6 +16,7 @@ import {
   fetchMe,
   getE2eeConvKey,
   listConversations,
+  listConvAgents,
   listFavorites,
   listMembers,
   listMessages,
@@ -25,6 +26,8 @@ import {
   searchMessages,
   setPrefs,
   removeConversation as apiRemoveConversation,
+  type AgentApprovalState,
+  type AgentBrief,
   type Conversation,
   type ConversationMember,
   type FavoriteItem,
@@ -96,6 +99,12 @@ export function useChat(
   let errorTimer: number | null = null
   /** 每用户上传中计数（>0 时输入区显示上传状态）。 */
   const uploadCount = ref(0)
+  /** Agent 审批卡片：approvalId → 状态（由 agent_tool_call / agent_approval 驱动）。 */
+  const agentApprovals = ref<Record<number, AgentApprovalState>>({})
+  /** runId → 已应用的 delta seq，按 (runId, seq) 去重。 */
+  const agentStreamSeq = new Map<number, number>()
+  /** convId → 会话 Agent 列表缓存（流式气泡展示名字/颜色）。 */
+  const agentBriefs = new Map<number, AgentBrief[]>()
 
   const ws = new WsClient()
   ws.onKicked = onKicked
@@ -109,6 +118,74 @@ export function useChat(
   const activeConv = computed(
     () => conversations.value.find((c) => c.id === activeId.value) ?? null,
   )
+
+  /** 当前会话的 Agent 审批卡片（按 approvalId 排序）。 */
+  const activeApprovals = computed(() =>
+    Object.values(agentApprovals.value)
+      .filter((a) => a.convId === activeId.value)
+      .sort((a, b) => a.approvalId - b.approvalId),
+  )
+
+  function clearApprovalsForRun(runId: number) {
+    let changed = false
+    const next: Record<number, AgentApprovalState> = { ...agentApprovals.value }
+    for (const a of Object.values(next)) {
+      if (a.runId === runId && a.status === 'pending') {
+        next[a.approvalId] = { ...a, status: 'canceled' }
+        changed = true
+      }
+    }
+    if (changed) agentApprovals.value = next
+  }
+
+  function loadConvAgentBriefs(convId: number) {
+    if (agentBriefs.has(convId)) return
+    agentBriefs.set(convId, [])
+    void listConvAgents(convId)
+      .then((list) => {
+        const briefs = list ?? []
+        agentBriefs.set(convId, briefs)
+        for (const m of messages.value) {
+          if (m.senderAgentId === undefined) continue
+          const b = briefs.find((x) => x.id === m.senderAgentId)
+          if (!b) continue
+          if (b.name) m.senderAgentName = b.name
+          if (b.avatarColor) m.senderAgentAvatarColor = b.avatarColor
+        }
+      })
+      .catch(() => undefined)
+  }
+
+  /** 创建 Agent 流式临时气泡：clientMsgId 与服务端最终回复 ar-<runId> 对齐，最终 message 帧直接替换。 */
+  function ensureAgentStream(convId: number, runId: number, agentId: number, startedAt: string) {
+    if (convId !== activeId.value) return
+    loadConvAgentBriefs(convId)
+    if (messages.value.some((m) => m.streaming && m.agentRunId === runId)) return
+    const brief = agentBriefs.get(convId)?.find((x) => x.id === agentId)
+    messages.value.push({
+      id: 0,
+      conversationId: convId,
+      senderId: 0,
+      senderKind: 'agent',
+      senderAgentId: agentId,
+      senderAgentName: brief?.name || 'Agent',
+      senderAgentAvatarColor: brief?.avatarColor || '#0052D9',
+      clientMsgId: `ar-${runId}`,
+      msgType: 'text',
+      content: '',
+      createdAt: startedAt || new Date().toISOString(),
+      pending: true,
+      streaming: true,
+      agentRunId: runId,
+    })
+    agentStreamSeq.set(runId, 0)
+  }
+
+  /** 审批 Agent 工具调用（触发者或群主/管理员；服务端广播终态后卡片更新）。 */
+  function approveAgent(convId: number, approvalId: number, decision: 'approve' | 'reject') {
+    if (!approvalId) return
+    ws.send({ type: 'agent.approve', convId, approvalId, decision })
+  }
 
   // ---- E2EE（默认开启 + 服务端托管会话密钥）----
   /** 加密会话媒体地址上报去重 */
@@ -267,6 +344,13 @@ export function useChat(
           stored = messages.value[messages.value.length - 1]
           void sendRead(activeId.value!, msg.id)
         }
+        if (isAgent && typeof msg.clientMsgId === 'string' && msg.clientMsgId.startsWith('ar-')) {
+          const runId = Number(msg.clientMsgId.slice(3))
+          if (Number.isFinite(runId) && runId > 0) {
+            clearApprovalsForRun(runId)
+            agentStreamSeq.delete(runId)
+          }
+        }
         // E2EE：密文先占位再异步解密（含乐观消息回显替换）
         if (stored && isEncrypted(msg.content)) void decryptInto(stored, msg.content, 'msg')
         // 收到自己其它端发的消息时补充送达确认
@@ -369,6 +453,97 @@ export function useChat(
         } else {
           e2eeKeyFlights.delete(convId)
         }
+        break
+      }
+      case 'agent_start': {
+        ensureAgentStream(
+          Number(frame.convId),
+          Number(frame.runId),
+          Number(frame.agentId ?? 0),
+          typeof frame.startedAt === 'string' ? frame.startedAt : '',
+        )
+        break
+      }
+      case 'agent_delta': {
+        const runId = Number(frame.runId)
+        if (Number(frame.convId) !== activeId.value) break
+        const msg = messages.value.find((m) => m.streaming && m.agentRunId === runId)
+        if (!msg) break
+        const seq = Number(frame.seq ?? 0)
+        const applied = agentStreamSeq.get(runId) ?? 0
+        if (seq <= applied) break
+        agentStreamSeq.set(runId, seq)
+        msg.content += String(frame.text ?? '')
+        break
+      }
+      case 'agent_end': {
+        const runId = Number(frame.runId)
+        clearApprovalsForRun(runId)
+        const msg = messages.value.find((m) => m.streaming && m.agentRunId === runId)
+        if (msg) {
+          msg.streaming = false
+          const messageId = Number(frame.messageId ?? 0)
+          if (messageId > 0) msg.id = messageId
+          if (typeof frame.endedAt === 'string') msg.createdAt = frame.endedAt
+          if (!msg.content && messageId <= 0) {
+            messages.value = messages.value.filter((x) => x !== msg)
+          }
+        }
+        agentStreamSeq.delete(runId)
+        break
+      }
+      case 'agent_tool_call': {
+        const approvalId = Number(frame.approvalId ?? 0)
+        if (!approvalId) break
+        agentApprovals.value = {
+          ...agentApprovals.value,
+          [approvalId]: {
+            approvalId,
+            runId: Number(frame.runId ?? 0),
+            convId: Number(frame.convId ?? 0),
+            tool: String(frame.tool ?? ''),
+            risk: String(frame.risk ?? ''),
+            argsSummary: String(frame.argsSummary ?? ''),
+            status: 'pending',
+          },
+        }
+        break
+      }
+      case 'agent_approval': {
+        const approvalId = Number(frame.approvalId ?? 0)
+        const cur = agentApprovals.value[approvalId]
+        if (!cur) break
+        agentApprovals.value = {
+          ...agentApprovals.value,
+          [approvalId]: {
+            ...cur,
+            status: String(frame.status ?? cur.status) as AgentApprovalState['status'],
+            expiresAt: typeof frame.expiresAt === 'string' ? frame.expiresAt : cur.expiresAt,
+          },
+        }
+        break
+      }
+      case 'agent_error': {
+        const runId = Number(frame.runId ?? 0)
+        if (runId > 0) {
+          clearApprovalsForRun(runId)
+          const msg = messages.value.find((m) => m.streaming && m.agentRunId === runId)
+          const messageId = Number(frame.messageId ?? 0)
+          if (msg) {
+            if (messageId > 0) {
+              msg.id = messageId
+              msg.streaming = false
+              msg.pending = false
+            } else {
+              messages.value = messages.value.filter((x) => x !== msg)
+            }
+          }
+          agentStreamSeq.delete(runId)
+        } else if (typeof frame.clientMsgId === 'string') {
+          const idx = messages.value.findIndex((m) => m.pending && m.clientMsgId === frame.clientMsgId)
+          if (idx >= 0) messages.value[idx] = { ...messages.value[idx], pending: false, failed: true }
+        }
+        if (typeof frame.reason === 'string' && frame.reason) showError(frame.reason)
         break
       }
       case 'error': {
@@ -904,6 +1079,7 @@ export function useChat(
     searching,
     lastError,
     uploadCount,
+    activeApprovals,
     start,
     openConversation,
     loadMore,
@@ -915,6 +1091,7 @@ export function useChat(
     editMessage,
     toggleReaction,
     forwardMessage,
+    approveAgent,
     loadFavorites,
     toggleFavorite,
     isFavorited,

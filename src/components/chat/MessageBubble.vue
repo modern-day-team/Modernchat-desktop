@@ -166,10 +166,11 @@ async function downloadFile() {
           <span class="msg__file-hint">点击下载</span>
         </button>
         <!-- 文本 -->
-        <span v-else class="msg__text">{{ message.content }}</span>
+        <span v-else class="msg__text">{{ message.content || (message.streaming ? '正在生成…' : '') }}</span>
 
         <span v-if="message.editedAt && !isRecalled" class="msg__edited">已编辑</span>
-        <span v-if="message.pending" class="msg__state">发送中…</span>
+        <span v-if="message.streaming" class="msg__state">生成中…</span>
+        <span v-else-if="message.pending" class="msg__state">发送中…</span>
         <button v-else-if="message.failed" type="button" class="msg__state is-failed" @click.stop="emit('resend')">
           发送失败，点击重发
         </button>
@@ -191,7 +192,7 @@ async function downloadFile() {
       </div>
 
       <!-- 操作菜单 -->
-      <div v-if="menuOpen && !isRecalled" class="msg__menu" @mouseleave="menuOpen = false">
+      <div v-if="menuOpen && !isRecalled && !message.streaming" class="msg__menu" @mouseleave="menuOpen = false">
         <button type="button" @click="onMenu('quote')">引用</button>
         <button
           v-if="message.msgType === 'text' && !isUploadPath(message.content)"

@@ -42,6 +42,7 @@ vi.mock('../core/network', () => {
     markRead: vi.fn(() => Promise.resolve({ ok: true })),
     getE2eeConvKey: vi.fn(() => Promise.resolve({ enabled: false })),
     addE2eeProtectedUrls: vi.fn(() => Promise.resolve({ ok: true })),
+    listConvAgents: vi.fn(() => Promise.resolve([])),
   }
 })
 
@@ -276,5 +277,89 @@ describe('useChat', () => {
     expect(m?.senderAgentId).toBe(3)
     expect(m?.senderAgentName).toBe('小助手')
     expect(m?.senderAgentAvatarColor).toBe('#0052D9')
+  })
+
+  it('Agent 流式气泡：按 (runId, seq) 去重拼接 delta，最终 message 帧替换临时气泡', async () => {
+    const chat = useChat(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+
+    ws.onFrame!({ type: 'agent_start', convId: 1, runId: 9, agentId: 3, clientMsgId: 'p-1', seq: 0, startedAt: '2026-01-01T00:00:00Z' })
+    expect(chat.messages.value).toHaveLength(1)
+    const stream = chat.messages.value[0]
+    expect(stream?.senderKind).toBe('agent')
+    expect(stream?.streaming).toBe(true)
+    expect(stream?.clientMsgId).toBe('ar-9')
+
+    ws.onFrame!({ type: 'agent_delta', convId: 1, runId: 9, seq: 1, text: '好的，' })
+    ws.onFrame!({ type: 'agent_delta', convId: 1, runId: 9, seq: 1, text: '好的，' }) // 重放去重
+    ws.onFrame!({ type: 'agent_delta', convId: 1, runId: 9, seq: 2, text: '这是总结。' })
+    expect(chat.messages.value[0]?.content).toBe('好的，这是总结。')
+
+    // 最终 message 帧（clientMsgId 与服务端约定 ar-<runId>）替换临时气泡
+    ws.onFrame!({
+      type: 'message',
+      id: 1026,
+      convId: 1,
+      from: { id: 0, kind: 'agent', agentId: 3, nickname: '小助手', avatarColor: '#0052D9' },
+      content: '好的，这是总结。',
+      msgType: 'text',
+      clientMsgId: 'ar-9',
+      createdAt: '2026-01-01T00:00:04Z',
+    })
+    expect(chat.messages.value).toHaveLength(1)
+    expect(chat.messages.value[0]?.id).toBe(1026)
+    expect(chat.messages.value[0]?.streaming).toBeFalsy()
+    expect(chat.messages.value[0]?.senderAgentName).toBe('小助手')
+
+    ws.onFrame!({ type: 'agent_end', convId: 1, runId: 9, messageId: 1026, seq: 3, endedAt: '2026-01-01T00:00:04Z' })
+    expect(chat.messages.value).toHaveLength(1)
+  })
+
+  it('Agent 审批卡片：tool_call 创建 pending，approve 发送 agent.approve，agent_approval 更新终态', async () => {
+    const chat = useChat(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+
+    ws.onFrame!({
+      type: 'agent_tool_call',
+      convId: 1,
+      runId: 9,
+      approvalId: 12,
+      tool: 'conv_send',
+      risk: 'write',
+      argsSummary: '提醒大家开会',
+      seq: 6,
+    })
+    expect(chat.activeApprovals.value).toHaveLength(1)
+    expect(chat.activeApprovals.value[0]?.status).toBe('pending')
+    expect(chat.activeApprovals.value[0]?.tool).toBe('conv_send')
+
+    chat.approveAgent(1, 12, 'approve')
+    expect(ws.send).toHaveBeenCalledWith({ type: 'agent.approve', convId: 1, approvalId: 12, decision: 'approve' })
+
+    ws.onFrame!({ type: 'agent_approval', convId: 1, runId: 9, approvalId: 12, status: 'approved', seq: 7 })
+    expect(chat.activeApprovals.value[0]?.status).toBe('approved')
+
+    // 新一轮工具调用 + 运行结束：未决审批自动取消
+    ws.onFrame!({ type: 'agent_tool_call', convId: 1, runId: 10, approvalId: 13, tool: 'http', risk: 'external', argsSummary: '{}', seq: 1 })
+    expect(chat.activeApprovals.value.some((a) => a.approvalId === 13 && a.status === 'pending')).toBe(true)
+    ws.onFrame!({ type: 'agent_end', convId: 1, runId: 10, messageId: 0, seq: 2, endedAt: '2026-01-01T00:00:05Z' })
+    expect(chat.activeApprovals.value.find((a) => a.approvalId === 13)?.status).toBe('canceled')
+  })
+
+  it('Agent invoke 级失败（无 runId）：按 clientMsgId 标记乐观消息失败并提示', async () => {
+    const chat = useChat(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+    ws.send.mockReturnValue(true)
+    await chat.sendText('触发 Agent')
+    const optimistic = chat.messages.value[0]
+    expect(optimistic?.pending).toBe(true)
+
+    ws.onFrame!({ type: 'agent_error', convId: 1, clientMsgId: optimistic?.clientMsgId, reason: '未配置 AI 服务' })
+    expect(chat.messages.value[0]?.failed).toBe(true)
+    expect(chat.messages.value[0]?.pending).toBe(false)
+    expect(chat.lastError.value).toBe('未配置 AI 服务')
   })
 })

@@ -181,6 +181,9 @@ export interface Message {
   /** E2EE 密文异步解密中 / 解密失败（渲染占位，不把密文当明文或媒体地址） */
   decrypting?: boolean
   decryptFailed?: boolean
+  /** Agent 流式气泡（agent_start/delta/end 驱动，最终 message 帧到达后替换为正式消息） */
+  streaming?: boolean
+  agentRunId?: number
   reactions?: ReactionView[]
   pending?: boolean
   failed?: boolean
@@ -428,6 +431,33 @@ export function addE2eeProtectedUrls(convId: number, urls: string[]) {
     method: 'PUT',
     body: JSON.stringify({ urls }),
   })
+}
+
+// ---- Agent（会话内 Agent 列表与审批卡片）----
+
+export interface AgentBrief {
+  id: number
+  name: string
+  avatarColor?: string
+}
+
+/** 会话绑定的启用 Agent 列表（流式气泡展示昵称/头像色用）。 */
+export function listConvAgents(convId: number) {
+  return request<AgentBrief[]>(`/conversations/${convId}/agents`)
+}
+
+export type AgentApprovalStatus = 'pending' | 'approved' | 'rejected' | 'timeout' | 'canceled'
+
+/** 审批卡片状态（不落消息表，由 agent_tool_call / agent_approval 驱动）。 */
+export interface AgentApprovalState {
+  approvalId: number
+  runId: number
+  convId: number
+  tool: string
+  risk: string
+  argsSummary: string
+  status: AgentApprovalStatus
+  expiresAt?: string
 }
 
 // ---- 版本协商 ----
