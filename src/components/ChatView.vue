@@ -418,7 +418,7 @@ async function onScrollTop() {
             v-for="m in messages"
             :key="m.clientMsgId || m.id"
             :message="m"
-            :mine="m.senderId === myId"
+            :mine="m.senderKind !== 'agent' && m.senderId === myId"
             :conv-type="activeConv?.type ?? 1"
             :sender-name="m.senderId === myId ? '我' : (m.senderAgentName || memberNickname(m.senderId) || `用户 ${m.senderId}`)"
             :mentions-me="mentionsMe(m)"
