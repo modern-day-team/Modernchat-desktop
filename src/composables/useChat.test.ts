@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { listMessages, listMessagesAfter, type Message } from '../core/network'
+import { bytesToBase64Url, decryptContent, encryptContent } from '../core/crypto/e2ee'
+import { getE2eeConvKey, listMessages, listMessagesAfter, type Message } from '../core/network'
 import { useChat } from './useChat'
 
 // 复用现有 ws.test.ts 的 vitest 体系：node 环境 + 纯逻辑断言，不引入新的测试依赖。
@@ -39,6 +40,8 @@ vi.mock('../core/network', () => {
     listMembers: vi.fn(() => Promise.resolve([])),
     listFavorites: vi.fn(() => Promise.resolve([])),
     markRead: vi.fn(() => Promise.resolve({ ok: true })),
+    getE2eeConvKey: vi.fn(() => Promise.resolve({ enabled: false })),
+    addE2eeProtectedUrls: vi.fn(() => Promise.resolve({ ok: true })),
   }
 })
 
@@ -174,13 +177,104 @@ describe('useChat', () => {
 
     ws.send.mockReturnValue(true)
     chat.saveDraft(1, '你好')
-    chat.sendText('你好')
+    await chat.sendText('你好')
     expect(chat.draftOf(1)).toBe('')
 
     // 断线时 ws.send 返回 false：原文必须留在输入框里
     ws.send.mockReturnValue(false)
     chat.saveDraft(1, '重试内容')
-    chat.sendText('重试内容')
+    await chat.sendText('重试内容')
     expect(chat.draftOf(1)).toBe('重试内容')
+  })
+
+  it('E2EE 会话发送加密（乐观消息保留明文），草稿在发出后清空', async () => {
+    // WebCrypto 需要真实事件循环
+    vi.useRealTimers()
+    const ck = new Uint8Array(32).map((_, i) => i + 7)
+    const b64 = bytesToBase64Url(ck)
+    vi.mocked(getE2eeConvKey).mockResolvedValue({ enabled: true, key: b64 })
+
+    const chat = useChat(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+    ws.send.mockReturnValue(true)
+    chat.saveDraft(1, '机密内容')
+    await chat.sendText('机密内容')
+
+    expect(ws.send).toHaveBeenCalledTimes(1)
+    const frame = ws.send.mock.calls[0]?.[0] as Frame
+    expect(String(frame.content).startsWith('enc1.')).toBe(true)
+    expect(await decryptContent(String(frame.content), ck, 1, 'msg')).toBe('机密内容')
+    // 本地乐观气泡显示明文
+    expect(chat.messages.value[0]?.content).toBe('机密内容')
+    expect(chat.draftOf(1)).toBe('')
+  })
+
+  it('E2EE 会话加密失败（enabled 但无密钥）时不发明文且保留草稿', async () => {
+    vi.useRealTimers()
+    vi.mocked(getE2eeConvKey).mockResolvedValue({ enabled: true })
+    const chat = useChat(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+    ws.send.mockReturnValue(true)
+    chat.saveDraft(1, '不能泄露')
+    await chat.sendText('不能泄露')
+
+    expect(ws.send).not.toHaveBeenCalled()
+    expect(chat.draftOf(1)).toBe('不能泄露')
+    expect(chat.lastError.value).toContain('加密失败')
+  })
+
+  it('E2EE 入站密文异步解密，e2ee_state 帧更新开关', async () => {
+    vi.useRealTimers()
+    const ck = new Uint8Array(32).map((_, i) => i + 3)
+    const b64 = bytesToBase64Url(ck)
+    vi.mocked(getE2eeConvKey).mockResolvedValue({ enabled: true, key: b64 })
+    const chat = useChat(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+    const enc = await encryptContent('你好，加密世界', ck, 1, 'msg')
+    ws.onFrame!({
+      type: 'message',
+      id: 21,
+      convId: 1,
+      from: { id: 2 },
+      content: enc,
+      msgType: 'text',
+      createdAt: '2026-01-01T00:00:00Z',
+    })
+    const first = chat.messages.value[0]
+    expect(first?.decrypting).toBe(true)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(chat.messages.value[0]?.content).toBe('你好，加密世界')
+    expect(chat.messages.value[0]?.decrypting).toBe(false)
+
+    ws.onFrame!({ type: 'e2ee_state', convId: 1, enabled: false, byUserId: 2 })
+    // 关闭后明文发送不应再加密
+    ws.send.mockReturnValue(true)
+    await chat.sendText('明文消息')
+    const calls = ws.send.mock.calls
+    const frame = calls[calls.length - 1]?.[0] as Frame
+    expect(frame.content).toBe('明文消息')
+  })
+
+  it('Agent 消息（from.kind=agent）保留 Agent 身份用于展示，不显示为用户 0', async () => {
+    const chat = useChat(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+    ws.onFrame!({
+      type: 'message',
+      id: 31,
+      convId: 1,
+      from: { id: 0, kind: 'agent', agentId: 3, nickname: '小助手', avatarColor: '#0052D9' },
+      content: '来自 Agent 的回复',
+      msgType: 'text',
+      createdAt: '2026-01-01T00:00:00Z',
+    })
+    const m = chat.messages.value[0]
+    expect(m?.senderKind).toBe('agent')
+    expect(m?.senderAgentId).toBe(3)
+    expect(m?.senderAgentName).toBe('小助手')
+    expect(m?.senderAgentAvatarColor).toBe('#0052D9')
   })
 })

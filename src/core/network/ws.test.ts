@@ -45,9 +45,33 @@ describe('契约金样本（contracts/ws-frames.json，真源在主仓库）', (
   const clientFrames = wsFrames.clientToServer as unknown as Record<string, Record<string, unknown>>
 
   it('服务端金样本全部可被 parseFrame 解析且类型保持', () => {
-    for (const [type, frame] of Object.entries(serverFrames)) {
+    for (const [key, frame] of Object.entries(serverFrames)) {
       const parsed = parseFrame(JSON.stringify(frame))
-      expect(parsed?.type, `服务端帧 ${type} 应解析成功且类型不变`).toBe(type)
+      // 金样本键名是语义名：message_agent 实际 type 仍是 message（Agent 发出的普通消息帧）
+      const expected = typeof frame.type === 'string' ? frame.type : key
+      expect(parsed?.type, `服务端帧 ${key} 应解析成功且类型不变`).toBe(expected)
+    }
+  })
+
+  it('新增兼容帧（E2EE 状态 / Agent 帧 / message_agent）字段口径正确', () => {
+    const e2ee = parseFrame(JSON.stringify(serverFrames.e2ee_state))
+    expect(e2ee?.type).toBe('e2ee_state')
+    expect(typeof e2ee?.convId).toBe('number')
+    expect(typeof e2ee?.enabled).toBe('boolean')
+
+    const agentMsg = parseFrame(JSON.stringify(serverFrames.message_agent))
+    expect(agentMsg?.type).toBe('message')
+    const from = agentMsg?.from as { id: number; kind?: string; agentId?: number; nickname?: string }
+    expect(from.id).toBe(0)
+    expect(from.kind).toBe('agent')
+    expect(from.agentId).toBe(3)
+    expect(from.nickname).toBe('小助手')
+
+    for (const key of ['agent_start', 'agent_delta', 'agent_end', 'agent_approval']) {
+      const frame = parseFrame(JSON.stringify(serverFrames[key]))
+      expect(frame?.type).toBe(key)
+      expect(typeof frame?.convId).toBe('number')
+      expect(typeof frame?.runId).toBe('number')
     }
   })
 

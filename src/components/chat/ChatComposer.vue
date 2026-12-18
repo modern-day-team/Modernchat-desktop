@@ -120,12 +120,14 @@ function onKeydown(e: KeyboardEvent) {
     }
     if (e.key === 'Escape') {
       e.preventDefault()
+      // 只关闭 @ 候选，不冒泡到 ChatView 的全局 Esc（否则会连带关闭上层弹层）
+      e.stopPropagation()
       mentionPopup.value = false
       return
     }
-    if (e.key === 'Enter' && !e.isComposing) {
+    if (e.key === 'Enter' && !e.isComposing && !e.shiftKey) {
       e.preventDefault()
-      pickMention(list[Math.min(mentionIndex.value, list.length - 1)])
+      pickMention(list[Math.min(mentionIndex.value, list.length - 1)] ?? list[0])
       return
     }
   }
@@ -147,7 +149,7 @@ function send() {
     return m && content.includes(`@${m.user.nickname}`)
   })
   emit('send', content, active)
-  mentionIds.value = []
+  // 不在这里清空 mentionIds：断线/加密失败时父组件保留草稿，@ 选择也要保留到草稿真正清空
   mentionPopup.value = false
   // 发送后保持输入焦点，连续聊天不用再点一次输入框
   void nextTick(() => {
@@ -220,10 +222,16 @@ watch(
   },
 )
 
-// 草稿由父组件写入（发送后被清空），同步回落输入框高度
+// 草稿由父组件写入（发送后被清空），同步回落输入框高度；草稿真正清空才重置 @ 选择
 watch(
   () => props.draft,
-  () => void nextTick(autoGrow),
+  (value) => {
+    if (!value) {
+      mentionIds.value = []
+      mentionPopup.value = false
+    }
+    void nextTick(autoGrow)
+  },
 )
 
 const replyPreview = computed(() => {

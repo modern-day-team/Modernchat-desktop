@@ -115,12 +115,16 @@ const pluginPanels = computed(() =>
 /** 内置消息类型（不走插件渲染）。 */
 const BUILTIN_MSG_TYPES = new Set(['text', 'image', 'audio', 'video', 'sticker', 'file', 'chatcard'])
 
-// 消息流里出现插件自定义类型时，向插件请求渲染描述并缓存
+// 消息流里出现插件自定义类型时，向插件请求渲染描述并缓存（加密消息等解密完成后再请求）
 watch(
-  () => messages.value.map((m) => `${m.id}:${m.msgType}`).join('|'),
+  () =>
+    messages.value
+      .map((m) => `${m.id}:${m.msgType}:${m.decrypting ? 'p' : m.decryptFailed ? 'f' : m.content.length}`)
+      .join('|'),
   () => {
     for (const m of messages.value) {
       if (m.id <= 0 || m.isRecalled || customRenders.value[m.id] !== undefined) continue
+      if (m.decrypting || m.decryptFailed) continue
       if (BUILTIN_MSG_TYPES.has(m.msgType) || !host.hasRenderer(m.msgType)) continue
       customRenders.value = { ...customRenders.value, [m.id]: null }
       void host.requestRender(m.msgType, m.content).then((desc) => {
@@ -160,7 +164,8 @@ function closeTopLayer() {
 }
 
 function onWindowKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape') closeTopLayer()
+  // 子组件（如输入区 @ 候选）已消费的 Esc 不再关闭上层弹层
+  if (e.key === 'Escape' && !e.defaultPrevented) closeTopLayer()
 }
 
 onMounted(() => {
@@ -415,7 +420,7 @@ async function onScrollTop() {
             :message="m"
             :mine="m.senderId === myId"
             :conv-type="activeConv?.type ?? 1"
-            :sender-name="m.senderId === myId ? '我' : (memberNickname(m.senderId) || `用户 ${m.senderId}`)"
+            :sender-name="m.senderId === myId ? '我' : (m.senderAgentName || memberNickname(m.senderId) || `用户 ${m.senderId}`)"
             :mentions-me="mentionsMe(m)"
             :favorited="m.id > 0 && isFavorited(m.id)"
             :custom-panel="customRenders[m.id] ?? null"

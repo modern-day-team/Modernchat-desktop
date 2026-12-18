@@ -7,6 +7,8 @@ import type { Plugin } from '../plugin/types'
 export interface QrStart {
   token: string
   expiresAt: string
+  /** 发起方绑定令牌：浏览器也可走 mc_qr_bind Cookie，Tauri/原生端必须在 status body 回传。 */
+  bind?: string
 }
 
 /** 第二因子方式（与主仓库 user.TwofaMethod 对齐：app = 验证器，email = 邮箱码）。 */
@@ -22,16 +24,16 @@ export interface QrStatus {
   method?: TwofaMethod
 }
 
-/** 发起扫码会话（公开接口）。票据仅存 body，不进 URL/日志。 */
+/** 发起扫码会话（公开接口）。票据与 bind 仅存 body，不进 URL/日志。 */
 export function qrStart() {
   return request<QrStart>('/auth/qr/start', { method: 'POST' })
 }
 
-/** 轮询扫码结果（2.5s 一次，confirmed 一次性消费）。 */
-export function qrStatus(ticket: string) {
+/** 轮询扫码结果（2.5s 一次，confirmed 一次性消费）；原生端需回传 start 返回的 bind。 */
+export function qrStatus(ticket: string, bind?: string) {
   return request<QrStatus>('/auth/qr/status', {
     method: 'POST',
-    body: JSON.stringify({ token: ticket }),
+    body: JSON.stringify(bind ? { token: ticket, bind } : { token: ticket }),
   })
 }
 
@@ -171,6 +173,14 @@ export interface Message {
   mentions?: number[]
   /** 转发来的消息 */
   forwarded?: boolean
+  /** 发送者类型：Agent 消息（from.kind=agent / 历史消息 senderKind）不再按 senderId=0 的普通用户展示 */
+  senderKind?: 'user' | 'agent'
+  senderAgentId?: number
+  senderAgentName?: string
+  senderAgentAvatarColor?: string
+  /** E2EE 密文异步解密中 / 解密失败（渲染占位，不把密文当明文或媒体地址） */
+  decrypting?: boolean
+  decryptFailed?: boolean
   reactions?: ReactionView[]
   pending?: boolean
   failed?: boolean
@@ -394,6 +404,30 @@ export function addFavorite(messageId: number) {
 
 export function removeFavorite(messageId: number) {
   return request<{ ok: boolean }>(`/messages/${messageId}/favorite`, { method: 'DELETE' })
+}
+
+// ---- E2EE（默认开启；服务端托管会话密钥）----
+
+export interface E2eeConvKeyInfo {
+  enabled: boolean
+  /** 服务端托管的会话密钥（base64url 32 字节），enabled 时由服务端解封/生成并下发 */
+  key?: string
+  found?: boolean
+  fromPublicKey?: string
+  wrappedKey?: string
+}
+
+/** 取当前会话的 E2EE 开关与托管会话密钥（会话成员）。 */
+export function getE2eeConvKey(convId: number) {
+  return request<E2eeConvKeyInfo>(`/e2ee/conversations/${convId}/key`)
+}
+
+/** 上报加密会话引用的 /uploads 附件地址，防止孤儿文件 GC 误删。 */
+export function addE2eeProtectedUrls(convId: number, urls: string[]) {
+  return request<{ ok: boolean }>(`/e2ee/conversations/${convId}/protected-urls`, {
+    method: 'PUT',
+    body: JSON.stringify({ urls }),
+  })
 }
 
 // ---- 版本协商 ----

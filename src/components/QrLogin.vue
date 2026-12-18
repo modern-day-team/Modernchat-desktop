@@ -13,6 +13,7 @@ const {
   code,
   twofaMethod,
   submitting,
+  sendingEmail,
   submitError,
   emailCooldown,
   submitCode,
@@ -60,13 +61,13 @@ function onCodeEnter(e: KeyboardEvent) {
         v-if="twofaMethod === 'email'"
         class="qr__retry"
         type="button"
-        :disabled="emailCooldown > 0"
+        :disabled="sendingEmail || emailCooldown > 0"
         @click="requestEmailCode"
       >
-        {{ emailCooldown > 0 ? `重新发送（${emailCooldown}s）` : '发送邮箱验证码' }}
+        {{ sendingEmail ? '发送中…' : emailCooldown > 0 ? `重新发送（${emailCooldown}s）` : '发送邮箱验证码' }}
       </button>
       <p v-if="submitError" class="qr__error">{{ submitError }}</p>
-      <button class="qr__retry" type="button" @click="start">返回二维码登录</button>
+      <button class="qr__retry" type="button" :disabled="submitting" @click="start">返回二维码登录</button>
     </template>
 
     <template v-else>

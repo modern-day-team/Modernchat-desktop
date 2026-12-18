@@ -36,7 +36,7 @@ const sorted = computed(() => [...props.favorites].reverse())
               <span class="fav__conv">{{ f.convName }}</span>
               <span class="num fav__time">{{ timeOf(f) }}</span>
             </span>
-            <span class="fav__body">{{ f.isRecalled ? '原消息已撤回' : previewOf(f.msgType, f.content) }}</span>
+            <span class="fav__body">{{ f.isRecalled ? '原消息已撤回' : (f.content.startsWith('enc1.') ? '[加密消息]' : previewOf(f.msgType, f.content)) }}</span>
           </button>
         </div>
       </div>

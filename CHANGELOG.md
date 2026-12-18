@@ -1,5 +1,14 @@
 # 更新日志
 
+## [未发布-多端兼容与修复]
+
+- feat(e2ee)：适配主仓库 E2EE 默认开启（`conversations.e2ee_enabled` 默认 1 + 服务端托管会话密钥）——新增 `src/core/crypto/e2ee.ts`（与主仓库 `web/src/core/crypto/message.ts` 同口径：`enc1.` + base64url、AES-256-GCM、AAD `mc-e2ee|<convId>|<purpose>`）与 11 项单测；`useChat` 通过 `GET /api/e2ee/conversations/:id/key` 取托管密钥并缓存，发送前加密（文本/编辑/转发/重发/媒体全走同一入口，加密失败显示「加密失败，消息未发送」且保留草稿，绝不降级明文），入站/历史/增量密文异步解密回填，解密中与失败均有占位（不把 `enc1.` 当文本或媒体地址）；加密会话媒体地址上报 `protected-urls` 防 GC；处理 `e2ee_state` 帧切换开关；会话列表 `lastMessageType=encrypted` 显示「[加密消息]」
+- feat(agent)：适配主仓库 Agent 帧与消息——`message` 帧 `from.kind=agent` 保留 `senderAgentId/senderAgentName/senderAgentAvatarColor`，群聊/单聊按 Agent 身份展示昵称与头像；历史消息复用 `senderKind/senderAgent*` 字段；E2EE 端侧 Agent 信封（`{v:1,kind:"agent",agent,text}`）在解密后还原为 Agent 气泡；`agent_*` 流式帧当前安全忽略（不误当普通消息），`ws.test.ts` 对新增契约帧补断言
+- fix(auth)：扫码登录适配主仓库 `mc_qr_bind` 发起方绑定——`qrStart` 保存响应体 `bind` 并在每次 `qrStatus` body 回传，`http` 请求附带 `credentials: 'include'` 兼容浏览器 Cookie 路径，解决 Tauri WebView 跨站拿不到 Cookie 导致确认后恒返回 `expired` 的问题；修复 2FA 提交期间点「返回二维码登录」的竞态（校验 runId/票据后再落 token 与回调）、邮箱发码在途重复点击与卸载后定时器泄漏（新增 `sendingEmail` 并在异步返回后校验 disposed/runId/票据）、票据失效（400「登录会话已失效」）自动回到过期态引导重新生成、`method` 空串兜底为 `app`
+- fix(chat)：输入区 @ 候选的 Esc 不再冒泡到全局 Esc 误关上层弹层、候选打开时 Shift+Enter 正常换行、断线/加密失败保留草稿时一并保留已选 @ 成员；`ChatView` 全局 Esc 尊重 `defaultPrevented`；自定义消息渲染等解密完成后再向插件请求渲染
+- chore(contracts)：同步主仓库 2026-12-15 版 `contracts/ws-frames.json`（新增 `message_agent` / `e2ee_state` / `agent.*` / `agent_*.` 帧，SHA-256 `726df610…`）与指纹；修正 `ws.test.ts` 对 `message_agent`（键名≠`frame.type`）的断言并补新帧字段校验
+- docs：README 补充 E2EE/Agent 兼容、扫码 `bind` 与 2FA 流程、安全约定；`src/assets/main.css` 文档路径校准为 `docs/frontend/UI设计方案.md`
+
 ## [未发布-UX 打磨]
 
 - feat(ux)：启动态——钥匙串令牌恢复完成前显示恢复占位，不再先闪一屏登录二维码、也不再提前发起 `qr/start`；版本升级提示改为布局内条幅，不再 fixed 遮挡会话头（`ChatView` 高度随父级 flex 自适应）

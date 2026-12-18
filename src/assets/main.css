@@ -1,4 +1,4 @@
-/* 桌面端设计令牌：与主仓库 docs/UI设计方案.md §3.0 跨端色板对齐。
+/* 桌面端设计令牌：与主仓库 docs/frontend/UI设计方案.md §3.0 跨端色板对齐。
  * WebView 无 TDesign 依赖，这里直接定义 --mc-* 语义令牌，组件只引用令牌。 */
 :root {
   --mc-brand: #0052d9;
