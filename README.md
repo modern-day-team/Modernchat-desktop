@@ -1,6 +1,6 @@
 # ModernChat Desktop
 
-ModernChat 项目组的桌面端，基于 **Tauri 2 + Vue 3 + TypeScript + Vite**。可独立运行，作为核心项目 `Modernchat-new` 的桌面组件。
+ModernChat 项目组的桌面端，基于 **Tauri 2 + React 19 + TypeScript + Vite + Tailwind CSS 4 + shadcn/ui**。可独立运行，作为核心项目 `Modernchat-new` 的桌面组件。
 
 ## 环境要求
 
@@ -14,6 +14,9 @@ ModernChat 项目组的桌面端，基于 **Tauri 2 + Vue 3 + TypeScript + Vite*
 npm install                  # 安装前端依赖与 Tauri CLI
 npm run dev                  # 仅前端开发，Vite :1420
 npm run build                # 类型检查 + 前端构建
+npm run type-check           # 仅运行 TypeScript 类型检查
+npm run lint                 # oxlint + eslint
+npm test                     # Vitest 单测
 npm run tauri dev            # 启动桌面应用开发模式（自动拉起 Vite）
 npm run tauri build          # 构建安装包（生成到 src-tauri/target/release/bundle）
 cd src-tauri; cargo check    # 仅检查 Rust 侧
@@ -22,15 +25,21 @@ cd src-tauri; cargo check    # 仅检查 Rust 侧
 ## 结构
 
 ```
-src/                 Vue 3 前端（扫码登录与聊天业务）
+src/                 React 19 前端（扫码登录与聊天业务）
   core/network/      config / http / api / ws / attachment（mcattach 地址解析）/ uuid
   core/plugin/       插件内核：permissions（权限映射）/ uiDesc（白名单校验）/ sandbox（沙箱引导）/ types
-  composables/       useQrLogin（扫码）、useChat（聊天状态机）、usePluginHost（插件宿主）、
-                     useAttachment、media（图片压缩+录音）
+  core/crypto/       E2EE（enc1. 信封、AES-256-GCM、端侧 Agent 解码）
+  hooks/             useQrLogin（扫码 store）、useChat（聊天状态机 store）、usePluginHost（插件宿主）、
+                     useAttachment（附件地址解析）
+  lib/               media（图片压缩+录音）、utils（cn 类名合并）
+  components/ui/     shadcn/ui 基础组件（button / input / textarea / dialog / dropdown-menu /
+                     scroll-area / tabs / tooltip / checkbox / switch / label / separator /
+                     badge / card）
   components/        QrLogin、ChatView；chat/（ConvList / MessageBubble / ChatComposer /
                      ChatAvatar / ImageLightbox / ForwardDialog / SearchPanel /
                      FavoritesDrawer / NewChatDialog / CallOverlay + callLogic）；
                      plugin/（PluginDrawer / PluginPanel / DeclarativeNode）
+  index.css          设计令牌（--mc-*）+ Tailwind v4 主题与 shadcn/ui 语义变量
 src-tauri/           Rust 侧（Tauri 2）
   tauri.conf.json    应用配置：productName / identifier / 窗口 / 打包图标 / CSP
   src/main.rs        Windows 下隐藏控制台，调用 lib::run()
@@ -57,13 +66,16 @@ src-tauri/           Rust 侧（Tauri 2）
 
 **尚未接入**：收藏跳转定位到具体消息、群公告/群文件面板、插件注册的右键消息动作（宿主 API 已就绪，菜单入口待接）、Agent 管理与触发入口（当前仅消费 Web/API 侧发起的 `agent_*` 帧，提供流式气泡、取消提示与审批卡片）。
 
-## 视觉约定
+## 技术栈与 UI
 
-`src/assets/main.css` 的 `--mc-*` 令牌与主仓库 `docs/frontend/UI设计方案.md` §3.0 跨端色板一致；组件只引用令牌，不硬编码色值/圆角/字号。
+- **框架**：React 19 + TypeScript + Vite 8；不使用 Vue。
+- **组件库**：**shadcn/ui**（Radix UI 原语 + Tailwind CSS 4 + `class-variance-authority` / `clsx` / `tailwind-merge`），基础组件位于 `src/components/ui/`，图标使用 `lucide-react`。`components.json` 提供 shadcn CLI 配置。
+- **状态与逻辑**：`hooks/useChat.ts`、`hooks/useQrLogin.ts` 为框架无关的可订阅 store + `useSyncExternalStore` hook；纯逻辑（E2EE、网络、插件内核、通话逻辑）在 `core/` 与 `callLogic.ts` 中可直接复用与单测。
+- **主题与令牌**：`src/index.css` 保留与主仓库 `docs/frontend/UI设计方案.md` §3.0 一致的 `--mc-*` 语义令牌，并通过 Tailwind `@theme inline` 映射为 shadcn/ui 语义色（`background` / `foreground` / `primary` / `muted` / `border` 等），亮暗主题跟随系统偏好。插件 `api.theme.apply` 写入 `--mc-*` / `--td-*` 变量仍可联动生效；组件不硬编码色值/圆角/字号。
 
 ## 架构约定
 
-`core/network/http.ts` 只做传输（token + REST），业务 API 在 `core/network/api.ts`，扫码流程编排在 `composables/useQrLogin.ts`，组件只消费状态与事件。服务地址只在 `core/network/config.ts` 一处定义：API 根 `VITE_API_BASE`、二维码站点前缀 `VITE_QR_BASE`（默认同 API 根）。本仓库可脱离主仓库独立运行，联合时只走 REST / WS / JWT 契约。
+`core/network/http.ts` 只做传输（token + REST），业务 API 在 `core/network/api.ts`，扫码流程编排在 `hooks/useQrLogin.ts`，聊天状态机在 `hooks/useChat.ts`，组件只消费状态与事件。服务地址只在 `core/network/config.ts` 一处定义：API 根 `VITE_API_BASE`、二维码站点前缀 `VITE_QR_BASE`（默认同 API 根）。本仓库可脱离主仓库独立运行，联合时只走 REST / WS / JWT 契约。
 
 ## 安全约定
 

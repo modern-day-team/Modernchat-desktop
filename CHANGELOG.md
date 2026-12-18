@@ -1,5 +1,12 @@
 # 更新日志
 
+## [未发布-React + shadcn/ui 迁移]
+
+- refactor(web)：桌面端前端由 Vue 3 全面迁移为 **React 19 + Tailwind CSS 4 + shadcn/ui（Radix UI 原语）**，移除 `vue`、`@vitejs/plugin-vue`、`vue-tsc`、`eslint-plugin-vue` 等依赖；新增 `react` / `react-dom`、`@vitejs/plugin-react`、Tailwind v4、Radix 组件、`lucide-react`、`class-variance-authority` / `clsx` / `tailwind-merge`，并配置 `components.json` 与 `@/` 别名
+- refactor(web)：`useChat` / `useQrLogin` 改写为框架无关的可订阅 store + React hook（`hooks/`），聊天状态机完整保留会话、历史翻页、乐观发送、E2EE（`enc1.` 收发、托管密钥、失败不降级）、Agent 流式气泡与审批、表情回应、收藏、搜索、草稿、已读去抖、断线 resync 与通话帧旁路；`usePluginHost` 改为轻量订阅（不再依赖 Vue `reactive`）；`useAttachment` 改为 React hook；`core/network`、`core/crypto`、`core/plugin`、`callLogic` 与 Rust 侧保持不变
+- feat(ui)：应用外壳、扫码登录（含 2FA 第二步与邮箱发码）、会话列表、消息气泡、输入区（@ 提及 / 图片压缩 / 语音录制 / 输入法防误发）、会话/收藏/转发/搜索/新建对话、图片灯箱、插件管理抽屉、声明式 UI 渲染器与音视频通话浮层全部用 React + shadcn/ui + Tailwind 重写；消息气泡操作菜单、右键会话菜单、审批卡片、插件面板与通话 UI 保持原功能与视觉语义，亮暗主题沿用 `--mc-*` 令牌并映射为 shadcn/ui 语义色
+- test：两份 Vue 组合式单测改写为 store 单测（`hooks/useQrLogin.test.ts`、`hooks/useChat.test.ts`），Vitest 6 个测试文件 62 个用例全部通过；`tsc --noEmit`、`oxlint`、`eslint` 与 `npm run build` 通过；Vite dev 页面实测登录页渲染正常、无控制台运行时错误
+- docs：README 更新技术栈、目录、视觉/架构约定；CHANGELOG 记录迁移范围
 ## [未发布-Agent 流式与审批]
 
 - feat(agent)：`useChat` 消费全部 Agent 下行帧——`agent_start` 创建流式临时气泡（`clientMsgId=ar-<runId>` 与服务端最终消息对齐），`agent_delta` 按 `(runId, seq)` 去重拼接，`agent_end` 收尾（最终 `message` 帧到达时替换临时气泡并清理该 run 的审批态），`agent_error` 支持 run 级（移除无内容气泡或保留带 messageId 的部分回复）与 invoke 级（按 `clientMsgId` 标记乐观消息失败并提示）；`agent_tool_call`/`agent_approval` 维护审批卡片状态，`approveAgent` 发送 `{type:'agent.approve', decision}`；新增 `listConvAgents` 拉取会话 Agent 昵称/头像色（缺失时回退 `Agent`）
