@@ -44,20 +44,22 @@ src-tauri/           Rust 侧（Tauri 2）
 
 ## 已实现功能
 
-扫码登录后进入完整聊天界面：会话列表（置顶/免打扰/归档/筛选/未读红点）→ 选会话看历史（游标分页 + 向上翻页）→ 发文本/图片/语音/视频/文件消息 → WS 实时收发。发送用 optimistic 入列 + `clientMsgId` 去重替换；WS 25s 心跳 + 8s pong 超时 + 指数退避重连（重连后自动补齐会话列表与增量消息）。`kicked` 帧清本地 token 并回登录页。
+扫码登录（账号开启两步验证时补输验证器/邮箱验证码）后进入完整聊天界面：会话列表（置顶/免打扰/归档/筛选/未读红点）→ 选会话看历史（游标分页 + 向上翻页）→ 发文本/图片/语音/视频/文件消息 → WS 实时收发。发送用 optimistic 入列 + `clientMsgId` 去重替换；WS 25s 心跳 + 8s pong 超时 + 指数退避重连（重连后自动补齐会话列表与增量消息）。`kicked` 帧清本地 token 并回登录页。
 
 - **媒体消息**：图片发送前 canvas 压缩（最大边 1600 / webp，与主仓库同口径）、语音录制（60s 上限）、视频/文件经 `POST /upload` 上传后发 `chat` 帧；气泡按 `msgType` 渲染（图片灯箱预览、语音/视频原生控件、文件下载）。附件加载走 `mcattach://` 自定义协议——Rust 侧持钥匙串 token 代取 `/uploads`（WebView 标签带不了 Bearer），只放行站内附件路径
+- **E2EE（主仓库默认开启）**：会话密钥由主仓库托管（`GET /api/e2ee/conversations/:id/key` 返回 `key`），文本/媒体消息按 AES-256-GCM + AAD `mc-e2ee|<convId>|<purpose>` 加密为 `enc1.` 信封发送，入站/历史密文异步解密；解密中/失败显示占位，绝不把密文当明文或媒体地址；加密失败不降级明文；加密媒体地址上报 `protected-urls` 防 GC；`e2ee_state` 帧同步开关；`lastMessageType=encrypted` 预览为「[加密消息]」
+- **Agent 消息与流式气泡**：`message` 帧 `from.kind=agent` 与历史 `senderKind=agent` 按 Agent 身份展示；E2EE 端侧 Agent 信封本地解码后还原为 Agent 气泡；`agent_start/delta/end/error` 按 `(runId, seq)` 去重拼接流式气泡（最终 `message` 帧 `ar-<runId>` 替换临时气泡），`agent_tool_call/agent_approval` 渲染审批卡片并支持批准/拒绝（发送 `agent.approve`）；invoke 级失败按 `clientMsgId` 标记失败并提示
 - **消息操作**：引用回复、编辑（5 分钟内）、撤回、复制、收藏/取消（收藏夹抽屉）、转发到任意会话、表情回应（reaction 帧聚合）、群聊 @ 提及（输入 @ 弹成员候选，被 @ 高亮）、失败重发
 - **会话管理**：置顶/免打扰/归档（右键菜单，prefs 接口）、五档筛选（全部/未读/单聊/群聊/归档）、会话内搜索（本地过滤）与消息搜索（FULLTEXT，会话内/全局）、从列表移除
 - **一对一音视频通话**（WebRTC，站点开关控制）：主叫/被叫全流程（来电弹窗、接听、SDP/ICE 交换、挂断、超时/忙线/多端接听处理），媒体端到端、服务端只中继信令（契约 §3.3.1）
 - **插件宿主 v1**：与主仓库 §8 方案 A 同模型——沙箱 iframe（opaque origin + CSP 收敛 allowed_hosts + token 身份校验）、权限映射、描述式 UI 白名单渲染、侧栏面板列、自定义消息类型渲染、插件管理抽屉（上传/URL 安装/权限确认/启停/卸载）；SDK 覆盖 v1–v5 主线（全站页面 API 需路由支持，桌面端明确返回 unsupported）
 - **状态类**：typing（2s 节流 + 3s 过期）、在线状态（presence）、单聊送达回执、多端已读同步、每会话草稿保留、群成员昵称缓存、`message_admin_deleted` 就地移除
 
-**尚未接入**：收藏跳转定位到具体消息、群公告/群文件面板、插件注册的右键消息动作（宿主 API 已就绪，菜单入口待接）。
+**尚未接入**：收藏跳转定位到具体消息、群公告/群文件面板、插件注册的右键消息动作（宿主 API 已就绪，菜单入口待接）、Agent 管理与触发入口（当前仅消费 Web/API 侧发起的 `agent_*` 帧，提供流式气泡、取消提示与审批卡片）。
 
 ## 视觉约定
 
-`src/assets/main.css` 的 `--mc-*` 令牌与主仓库 `docs/UI设计方案.md` §3.0 跨端色板一致；组件只引用令牌，不硬编码色值/圆角/字号。
+`src/assets/main.css` 的 `--mc-*` 令牌与主仓库 `docs/frontend/UI设计方案.md` §3.0 跨端色板一致；组件只引用令牌，不硬编码色值/圆角/字号。
 
 ## 架构约定
 
@@ -66,7 +68,8 @@ src-tauri/           Rust 侧（Tauri 2）
 ## 安全约定
 
 - **访问令牌只存系统钥匙串**：`save_token` / `load_token` / `clear_token` 三个 Tauri 命令走 Rust `keyring`（Windows 凭据管理器 / macOS Keychain / Linux Secret Service）；**不写 localStorage、不写日志文件**。纯浏览器 `npm run dev` 无 Tauri runtime 时只留内存态，刷新即失效。
-- 扫码登录票据经 POST body 轮询，不进 URL；二维码载荷里的票据 5 分钟一次性，服务端首轮询即消费。
+- 扫码登录票据经 POST body 轮询，不进 URL；二维码载荷里的票据 5 分钟一次性，服务端首轮询即消费。**发起方绑定**：`qr/start` 响应体的 `bind`（与浏览器 HttpOnly Cookie 二选一校验）随每次 `qr/status` 请求 body 回传，桌面端跨站拿不到 Cookie 时仍能完成确认，缺失/不匹配会被服务端作废为 `expired`。
+- **E2EE**：会话密钥只存在内存（来自服务端托管的 `key`），不落本地存储；加密失败绝不降级明文发送；解密失败只显示占位。
 
 ## 发布
 
@@ -81,8 +84,8 @@ src-tauri/           Rust 侧（Tauri 2）
 
 当前已接入扫码登录与聊天闭环；后续按能力清单继续扩展。接入时需要决定：
 
-- **接入契约**：先读主仓库 `docs/客户端接入指南.md`（唯一真源）；`AGENTS.md` 是本地协作契约，不进远端。
-- **认证**：REST 一律 `Authorization: Bearer`（主仓库已按 `FRONTEND_URL` 开启 CORS，REST 不认 cookie）；token 存 Tauri 安全存储。桌面端走二维码登录：`/auth/qr/start` → `status` 轮询 → `confirmed`，由手机端 `/auth/qr/confirm` 确认。
+- **接入契约**：先读主仓库 `docs/ops/客户端接入指南.md`（唯一真源）；`AGENTS.md` 是本地协作契约，不进远端。
+- **认证**：REST 一律 `Authorization: Bearer`（主仓库已按 `FRONTEND_URL` 开启 CORS，REST 不认 cookie）；token 存 Tauri 安全存储。桌面端走二维码登录：`/auth/qr/start` → 取响应体 `bind` → `/auth/qr/status` 轮询（body 带 `token + bind`）→ `pending` / `confirmed` / `expired`；账号开启 2FA 时 `confirmed` 不带 token 而返回 `{twofa:true, ticket, method}`，需继续 `/auth/2fa/verify {ticket, code}`（邮箱方式先 `/auth/2fa/email-code` 发码）才能落登录态；手机端 `/auth/qr/confirm` 确认。
 - **客户端标识**：REST 带 `X-Client-Platform: desktop` / `X-Client-Type: tauri` / `X-Client-Version`，WS 握手带同名 query；服务端据此在会话列表区分设备。
 - **实时链路**：WS `/ws?token=&platform=desktop&clientType=tauri&appVersion=...`；Origin 白名单（`FRONTEND_URL`）需加入 `http://localhost:1420`（dev）与 `https://tauri.localhost`（Windows 生产）/ `tauri://localhost`（macOS），否则握手被拒。收到 `kicked` 帧立即清 token 断线。
 - **会话与版本**：`GET/DELETE /api/me/sessions` 管理设备；启动请求 `/api/client/version` 提示升级（不阻断）。

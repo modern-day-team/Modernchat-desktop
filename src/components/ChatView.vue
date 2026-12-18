@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { createPluginHost } from '../composables/usePluginHost'
 import { useChat } from '../composables/useChat'
@@ -59,6 +59,7 @@ const {
   searching,
   lastError,
   uploadCount,
+  activeApprovals,
   start,
   openConversation,
   loadMore,
@@ -70,6 +71,7 @@ const {
   editMessage,
   toggleReaction,
   forwardMessage,
+  approveAgent,
   toggleFavorite,
   isFavorited,
   runSearch,
@@ -115,12 +117,16 @@ const pluginPanels = computed(() =>
 /** 内置消息类型（不走插件渲染）。 */
 const BUILTIN_MSG_TYPES = new Set(['text', 'image', 'audio', 'video', 'sticker', 'file', 'chatcard'])
 
-// 消息流里出现插件自定义类型时，向插件请求渲染描述并缓存
+// 消息流里出现插件自定义类型时，向插件请求渲染描述并缓存（加密消息等解密完成后再请求）
 watch(
-  () => messages.value.map((m) => `${m.id}:${m.msgType}`).join('|'),
+  () =>
+    messages.value
+      .map((m) => `${m.id}:${m.msgType}:${m.decrypting ? 'p' : m.decryptFailed ? 'f' : m.content.length}`)
+      .join('|'),
   () => {
     for (const m of messages.value) {
       if (m.id <= 0 || m.isRecalled || customRenders.value[m.id] !== undefined) continue
+      if (m.decrypting || m.decryptFailed) continue
       if (BUILTIN_MSG_TYPES.has(m.msgType) || !host.hasRenderer(m.msgType)) continue
       customRenders.value = { ...customRenders.value, [m.id]: null }
       void host.requestRender(m.msgType, m.content).then((desc) => {
@@ -148,7 +154,24 @@ const showPluginDrawer = ref(false)
 /** 自定义消息类型渲染缓存：messageId → 插件返回的描述（null = 默认渲染） */
 const customRenders = ref<Record<number, PanelDesc | null>>({})
 
+/** Esc 关闭最上层弹层：预览 → 转发 → 新建 → 搜索 → 收藏 → 插件 → 编辑条。 */
+function closeTopLayer() {
+  if (previewSrc.value) previewSrc.value = null
+  else if (forwardTarget.value) forwardTarget.value = null
+  else if (showNewChat.value) showNewChat.value = false
+  else if (showSearch.value) showSearch.value = false
+  else if (showFavorites.value) showFavorites.value = false
+  else if (showPluginDrawer.value) showPluginDrawer.value = false
+  else if (editingId.value !== null) editingId.value = null
+}
+
+function onWindowKeydown(e: KeyboardEvent) {
+  // 子组件（如输入区 @ 候选）已消费的 Esc 不再关闭上层弹层
+  if (e.key === 'Escape' && !e.defaultPrevented) closeTopLayer()
+}
+
 onMounted(() => {
+  window.addEventListener('keydown', onWindowKeydown)
   void initAttachmentProxy()
   start()
   void listFriends().then((list) => {
@@ -162,6 +185,8 @@ onMounted(() => {
   void host.start()
   chat.addFrameListener((frame) => host.handleBroadcastFrame(frame))
 })
+
+onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown))
 
 /** 消息区滚动： stayedBottom 时常驻底部；向上翻页时保持视觉位置。 */
 async function scrollBottom() {
@@ -236,15 +261,30 @@ function onMedia(msgType: 'image' | 'audio', blob: Blob, filename: string) {
 }
 
 // ---- 消息菜单动作 ----
+const editInput = ref<HTMLInputElement | null>(null)
 function beginEdit(m: Message) {
   editingId.value = m.id
   editingText.value = m.content
 }
+// 编辑条出现即聚焦并全选，直接改写不用再点一次
+watch(editingId, (id) => {
+  if (id === null) return
+  void nextTick(() => {
+    editInput.value?.focus()
+    editInput.value?.select()
+  })
+})
 
 function commitEdit() {
   if (editingId.value === null) return
   editMessage(editingId.value, editingText.value)
   editingId.value = null
+}
+
+/** 编辑条 Enter 保存：输入法组合中的 Enter 是选词，不提交 */
+function onEditEnter(e: KeyboardEvent) {
+  if (e.isComposing) return
+  commitEdit()
 }
 
 function openPreview(m: Message) {
@@ -319,6 +359,33 @@ async function onScrollTop() {
     el.scrollTop = el.scrollHeight - prevHeight + el.scrollTop
   }
 }
+function approvalRiskLabel(risk: string): string {
+  switch (risk) {
+    case 'read':
+      return '读取'
+    case 'write':
+      return '写入'
+    case 'external':
+      return '外部调用'
+    default:
+      return risk || '未知'
+  }
+}
+
+function approvalStatusLabel(status: string): string {
+  switch (status) {
+    case 'approved':
+      return '已批准'
+    case 'rejected':
+      return '已拒绝'
+    case 'timeout':
+      return '已超时'
+    case 'canceled':
+      return '已取消'
+    default:
+      return status
+  }
+}
 </script>
 
 <template>
@@ -380,9 +447,9 @@ async function onScrollTop() {
             v-for="m in messages"
             :key="m.clientMsgId || m.id"
             :message="m"
-            :mine="m.senderId === myId"
+            :mine="m.senderKind !== 'agent' && m.senderId === myId"
             :conv-type="activeConv?.type ?? 1"
-            :sender-name="m.senderId === myId ? '我' : (memberNickname(m.senderId) || `用户 ${m.senderId}`)"
+            :sender-name="m.senderId === myId ? '我' : (m.senderAgentName || memberNickname(m.senderId) || `用户 ${m.senderId}`)"
             :mentions-me="mentionsMe(m)"
             :favorited="m.id > 0 && isFavorited(m.id)"
             :custom-panel="customRenders[m.id] ?? null"
@@ -395,11 +462,50 @@ async function onScrollTop() {
             @resend="resend(m)"
             @preview="openPreview(m)"
           />
+
+          <!-- Agent 工具审批卡片（agent_tool_call / agent_approval 驱动） -->
+          <div v-if="activeApprovals.length" class="chat__approvals">
+            <div
+              v-for="a in activeApprovals"
+              :key="a.approvalId"
+              class="approval"
+              :class="{ 'is-done': a.status !== 'pending' }"
+            >
+              <div class="approval__head">
+                <strong>Agent 工具审批</strong>
+                <span class="approval__risk" :class="`risk-${a.risk}`">{{ approvalRiskLabel(a.risk) }}</span>
+              </div>
+              <div class="approval__tool"><code>{{ a.tool }}</code></div>
+              <pre class="approval__args">{{ a.argsSummary || '—' }}</pre>
+              <div v-if="a.status === 'pending'" class="approval__actions">
+                <button
+                  type="button"
+                  class="approval__btn is-primary"
+                  @click="approveAgent(a.convId, a.approvalId, 'approve')"
+                >
+                  批准
+                </button>
+                <button
+                  type="button"
+                  class="approval__btn is-danger"
+                  @click="approveAgent(a.convId, a.approvalId, 'reject')"
+                >
+                  拒绝
+                </button>
+              </div>
+              <span v-else class="approval__status">{{ approvalStatusLabel(a.status) }}</span>
+            </div>
+          </div>
         </div>
 
         <!-- 编辑条：编辑中文本消息 -->
         <div v-if="editingId !== null" class="chat__editbar">
-          <input v-model="editingText" class="chat__edit-input" @keyup.enter="commitEdit" />
+          <input
+            ref="editInput"
+            v-model="editingText"
+            class="chat__edit-input"
+            @keydown.enter="onEditEnter"
+          />
           <button type="button" class="chat__link" @click="commitEdit">保存</button>
           <button type="button" class="chat__link" @click="editingId = null">取消</button>
         </div>
@@ -423,6 +529,7 @@ async function onScrollTop() {
       <div v-else class="chat__placeholder">
         <p>选择一个会话开始聊天</p>
         <p class="chat__placeholder-sub">支持文本、图片、语音、视频消息；右键会话可置顶/免打扰/归档</p>
+        <button type="button" class="chat__placeholder-btn" @click="showNewChat = true">新建会话</button>
       </div>
     </main>
 
@@ -482,7 +589,7 @@ async function onScrollTop() {
 .chat {
   display: grid;
   grid-template-columns: 280px 1fr;
-  height: 100vh;
+  height: 100%;
   color: var(--mc-text);
   background: var(--mc-bg-page);
 }
@@ -595,6 +702,21 @@ async function onScrollTop() {
   font-size: var(--mc-fs-sm);
 }
 
+.chat__placeholder-btn {
+  margin-top: 14px;
+  padding: 8px 20px;
+  border: none;
+  border-radius: var(--mc-radius-sm);
+  background: var(--mc-brand);
+  color: #fff;
+  font-size: var(--mc-fs-body);
+  cursor: pointer;
+}
+
+.chat__placeholder-btn:hover {
+  background: var(--mc-brand-hover);
+}
+
 .chat__typing {
   margin: 0;
   padding: 0 16px 4px;
@@ -627,5 +749,90 @@ async function onScrollTop() {
   color: var(--mc-link);
   cursor: pointer;
   font-size: var(--mc-fs-sm);
+}
+</style>
+
+<style scoped>
+.chat__approvals {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0 8px;
+  max-width: 520px;
+}
+
+.approval {
+  padding: 10px 12px;
+  border: 1px solid var(--mc-brand);
+  border-radius: var(--mc-radius-md);
+  background: var(--mc-bg-container);
+  font-size: var(--mc-fs-sm);
+}
+
+.approval.is-done {
+  border-color: var(--mc-hairline);
+  opacity: 0.85;
+}
+
+.approval__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.approval__risk {
+  padding: 1px 6px;
+  border-radius: var(--mc-radius-pill);
+  background: var(--mc-bg-raised);
+  color: var(--mc-text-muted);
+  font-size: 11px;
+}
+
+.approval__risk.risk-write,
+.approval__risk.risk-external {
+  color: var(--mc-danger);
+}
+
+.approval__args {
+  margin: 6px 0;
+  padding: 6px 8px;
+  border-radius: var(--mc-radius-sm);
+  background: var(--mc-bg-raised);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+  max-height: 140px;
+  overflow: auto;
+}
+
+.approval__actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.approval__btn {
+  padding: 6px 14px;
+  border: none;
+  border-radius: var(--mc-radius-sm);
+  cursor: pointer;
+  font-size: var(--mc-fs-sm);
+}
+
+.approval__btn.is-primary {
+  background: var(--mc-brand);
+  color: #fff;
+}
+
+.approval__btn.is-danger {
+  background: var(--mc-bg-raised);
+  color: var(--mc-danger);
+}
+
+.approval__status {
+  color: var(--mc-text-muted);
+  font-size: 12px;
 }
 </style>

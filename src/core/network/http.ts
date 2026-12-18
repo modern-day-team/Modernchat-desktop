@@ -59,7 +59,9 @@ export async function request<T = unknown>(
   Object.entries(CLIENT_HEADERS).forEach(([k, v]) => headers.set(k, v))
   if (token) headers.set('Authorization', `Bearer ${token}`)
 
-  const res = await fetch(url, { ...init, body: payload, headers })
+  // 跨源请求带凭据：核心允许 FRONTEND_URL 白名单来源；扫码 Cookie 绑定在
+  // 同站部署下依赖它，跨站部署由 /auth/qr/status 的 bind 令牌兜底。
+  const res = await fetch(url, { ...init, body: payload, headers, credentials: 'include' })
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>
   if (!res.ok) {
     if (res.status === 401) setToken(null)
@@ -77,7 +79,7 @@ export async function upload<T = unknown>(path: string, file: File | Blob, filen
   Object.entries(CLIENT_HEADERS).forEach(([k, v]) => headers.set(k, v))
   if (token) headers.set('Authorization', `Bearer ${token}`)
 
-  const res = await fetch(`${API_BASE}/api${path}`, { method: 'POST', body: form, headers })
+  const res = await fetch(`${API_BASE}/api${path}`, { method: 'POST', body: form, headers, credentials: 'include' })
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>
   if (!res.ok) {
     if (res.status === 401) setToken(null)

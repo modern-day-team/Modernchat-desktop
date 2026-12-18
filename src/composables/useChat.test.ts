@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { listMessages, listMessagesAfter, type Message } from '../core/network'
+import { bytesToBase64Url, decryptContent, encryptContent } from '../core/crypto/e2ee'
+import { getE2eeConvKey, listMessages, listMessagesAfter, type Message } from '../core/network'
 import { useChat } from './useChat'
 
 // 复用现有 ws.test.ts 的 vitest 体系：node 环境 + 纯逻辑断言，不引入新的测试依赖。
@@ -39,6 +40,9 @@ vi.mock('../core/network', () => {
     listMembers: vi.fn(() => Promise.resolve([])),
     listFavorites: vi.fn(() => Promise.resolve([])),
     markRead: vi.fn(() => Promise.resolve({ ok: true })),
+    getE2eeConvKey: vi.fn(() => Promise.resolve({ enabled: false })),
+    addE2eeProtectedUrls: vi.fn(() => Promise.resolve({ ok: true })),
+    listConvAgents: vi.fn(() => Promise.resolve([])),
   }
 })
 
@@ -165,5 +169,197 @@ describe('useChat', () => {
       action: 'set',
     })
     expect(chat.messages.value[0]?.reactions).toEqual([{ emoji: '🎉', count: 1, mine: true }])
+  })
+
+  it('发送成功才清草稿，发送失败保留原文供重试', async () => {
+    const chat = useChat(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+
+    ws.send.mockReturnValue(true)
+    chat.saveDraft(1, '你好')
+    await chat.sendText('你好')
+    expect(chat.draftOf(1)).toBe('')
+
+    // 断线时 ws.send 返回 false：原文必须留在输入框里
+    ws.send.mockReturnValue(false)
+    chat.saveDraft(1, '重试内容')
+    await chat.sendText('重试内容')
+    expect(chat.draftOf(1)).toBe('重试内容')
+  })
+
+  it('E2EE 会话发送加密（乐观消息保留明文），草稿在发出后清空', async () => {
+    // WebCrypto 需要真实事件循环
+    vi.useRealTimers()
+    const ck = new Uint8Array(32).map((_, i) => i + 7)
+    const b64 = bytesToBase64Url(ck)
+    vi.mocked(getE2eeConvKey).mockResolvedValue({ enabled: true, key: b64 })
+
+    const chat = useChat(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+    ws.send.mockReturnValue(true)
+    chat.saveDraft(1, '机密内容')
+    await chat.sendText('机密内容')
+
+    expect(ws.send).toHaveBeenCalledTimes(1)
+    const frame = ws.send.mock.calls[0]?.[0] as Frame
+    expect(String(frame.content).startsWith('enc1.')).toBe(true)
+    expect(await decryptContent(String(frame.content), ck, 1, 'msg')).toBe('机密内容')
+    // 本地乐观气泡显示明文
+    expect(chat.messages.value[0]?.content).toBe('机密内容')
+    expect(chat.draftOf(1)).toBe('')
+  })
+
+  it('E2EE 会话加密失败（enabled 但无密钥）时不发明文且保留草稿', async () => {
+    vi.useRealTimers()
+    vi.mocked(getE2eeConvKey).mockResolvedValue({ enabled: true })
+    const chat = useChat(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+    ws.send.mockReturnValue(true)
+    chat.saveDraft(1, '不能泄露')
+    await chat.sendText('不能泄露')
+
+    expect(ws.send).not.toHaveBeenCalled()
+    expect(chat.draftOf(1)).toBe('不能泄露')
+    expect(chat.lastError.value).toContain('加密失败')
+  })
+
+  it('E2EE 入站密文异步解密，e2ee_state 帧更新开关', async () => {
+    vi.useRealTimers()
+    const ck = new Uint8Array(32).map((_, i) => i + 3)
+    const b64 = bytesToBase64Url(ck)
+    vi.mocked(getE2eeConvKey).mockResolvedValue({ enabled: true, key: b64 })
+    const chat = useChat(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+    const enc = await encryptContent('你好，加密世界', ck, 1, 'msg')
+    ws.onFrame!({
+      type: 'message',
+      id: 21,
+      convId: 1,
+      from: { id: 2 },
+      content: enc,
+      msgType: 'text',
+      createdAt: '2026-01-01T00:00:00Z',
+    })
+    const first = chat.messages.value[0]
+    expect(first?.decrypting).toBe(true)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(chat.messages.value[0]?.content).toBe('你好，加密世界')
+    expect(chat.messages.value[0]?.decrypting).toBe(false)
+
+    ws.onFrame!({ type: 'e2ee_state', convId: 1, enabled: false, byUserId: 2 })
+    // 关闭后明文发送不应再加密
+    ws.send.mockReturnValue(true)
+    await chat.sendText('明文消息')
+    const calls = ws.send.mock.calls
+    const frame = calls[calls.length - 1]?.[0] as Frame
+    expect(frame.content).toBe('明文消息')
+  })
+
+  it('Agent 消息（from.kind=agent）保留 Agent 身份用于展示，不显示为用户 0', async () => {
+    const chat = useChat(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+    ws.onFrame!({
+      type: 'message',
+      id: 31,
+      convId: 1,
+      from: { id: 0, kind: 'agent', agentId: 3, nickname: '小助手', avatarColor: '#0052D9' },
+      content: '来自 Agent 的回复',
+      msgType: 'text',
+      createdAt: '2026-01-01T00:00:00Z',
+    })
+    const m = chat.messages.value[0]
+    expect(m?.senderKind).toBe('agent')
+    expect(m?.senderAgentId).toBe(3)
+    expect(m?.senderAgentName).toBe('小助手')
+    expect(m?.senderAgentAvatarColor).toBe('#0052D9')
+  })
+
+  it('Agent 流式气泡：按 (runId, seq) 去重拼接 delta，最终 message 帧替换临时气泡', async () => {
+    const chat = useChat(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+
+    ws.onFrame!({ type: 'agent_start', convId: 1, runId: 9, agentId: 3, clientMsgId: 'p-1', seq: 0, startedAt: '2026-01-01T00:00:00Z' })
+    expect(chat.messages.value).toHaveLength(1)
+    const stream = chat.messages.value[0]
+    expect(stream?.senderKind).toBe('agent')
+    expect(stream?.streaming).toBe(true)
+    expect(stream?.clientMsgId).toBe('ar-9')
+
+    ws.onFrame!({ type: 'agent_delta', convId: 1, runId: 9, seq: 1, text: '好的，' })
+    ws.onFrame!({ type: 'agent_delta', convId: 1, runId: 9, seq: 1, text: '好的，' }) // 重放去重
+    ws.onFrame!({ type: 'agent_delta', convId: 1, runId: 9, seq: 2, text: '这是总结。' })
+    expect(chat.messages.value[0]?.content).toBe('好的，这是总结。')
+
+    // 最终 message 帧（clientMsgId 与服务端约定 ar-<runId>）替换临时气泡
+    ws.onFrame!({
+      type: 'message',
+      id: 1026,
+      convId: 1,
+      from: { id: 0, kind: 'agent', agentId: 3, nickname: '小助手', avatarColor: '#0052D9' },
+      content: '好的，这是总结。',
+      msgType: 'text',
+      clientMsgId: 'ar-9',
+      createdAt: '2026-01-01T00:00:04Z',
+    })
+    expect(chat.messages.value).toHaveLength(1)
+    expect(chat.messages.value[0]?.id).toBe(1026)
+    expect(chat.messages.value[0]?.streaming).toBeFalsy()
+    expect(chat.messages.value[0]?.senderAgentName).toBe('小助手')
+
+    ws.onFrame!({ type: 'agent_end', convId: 1, runId: 9, messageId: 1026, seq: 3, endedAt: '2026-01-01T00:00:04Z' })
+    expect(chat.messages.value).toHaveLength(1)
+  })
+
+  it('Agent 审批卡片：tool_call 创建 pending，approve 发送 agent.approve，agent_approval 更新终态', async () => {
+    const chat = useChat(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+
+    ws.onFrame!({
+      type: 'agent_tool_call',
+      convId: 1,
+      runId: 9,
+      approvalId: 12,
+      tool: 'conv_send',
+      risk: 'write',
+      argsSummary: '提醒大家开会',
+      seq: 6,
+    })
+    expect(chat.activeApprovals.value).toHaveLength(1)
+    expect(chat.activeApprovals.value[0]?.status).toBe('pending')
+    expect(chat.activeApprovals.value[0]?.tool).toBe('conv_send')
+
+    chat.approveAgent(1, 12, 'approve')
+    expect(ws.send).toHaveBeenCalledWith({ type: 'agent.approve', convId: 1, approvalId: 12, decision: 'approve' })
+
+    ws.onFrame!({ type: 'agent_approval', convId: 1, runId: 9, approvalId: 12, status: 'approved', seq: 7 })
+    expect(chat.activeApprovals.value[0]?.status).toBe('approved')
+
+    // 新一轮工具调用 + 运行结束：未决审批自动取消
+    ws.onFrame!({ type: 'agent_tool_call', convId: 1, runId: 10, approvalId: 13, tool: 'http', risk: 'external', argsSummary: '{}', seq: 1 })
+    expect(chat.activeApprovals.value.some((a) => a.approvalId === 13 && a.status === 'pending')).toBe(true)
+    ws.onFrame!({ type: 'agent_end', convId: 1, runId: 10, messageId: 0, seq: 2, endedAt: '2026-01-01T00:00:05Z' })
+    expect(chat.activeApprovals.value.find((a) => a.approvalId === 13)?.status).toBe('canceled')
+  })
+
+  it('Agent invoke 级失败（无 runId）：按 clientMsgId 标记乐观消息失败并提示', async () => {
+    const chat = useChat(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+    ws.send.mockReturnValue(true)
+    await chat.sendText('触发 Agent')
+    const optimistic = chat.messages.value[0]
+    expect(optimistic?.pending).toBe(true)
+
+    ws.onFrame!({ type: 'agent_error', convId: 1, clientMsgId: optimistic?.clientMsgId, reason: '未配置 AI 服务' })
+    expect(chat.messages.value[0]?.failed).toBe(true)
+    expect(chat.messages.value[0]?.pending).toBe(false)
+    expect(chat.lastError.value).toBe('未配置 AI 服务')
   })
 })

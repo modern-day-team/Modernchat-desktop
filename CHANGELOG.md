@@ -1,5 +1,35 @@
 # 更新日志
 
+## [未发布-Agent 流式与审批]
+
+- feat(agent)：`useChat` 消费全部 Agent 下行帧——`agent_start` 创建流式临时气泡（`clientMsgId=ar-<runId>` 与服务端最终消息对齐），`agent_delta` 按 `(runId, seq)` 去重拼接，`agent_end` 收尾（最终 `message` 帧到达时替换临时气泡并清理该 run 的审批态），`agent_error` 支持 run 级（移除无内容气泡或保留带 messageId 的部分回复）与 invoke 级（按 `clientMsgId` 标记乐观消息失败并提示）；`agent_tool_call`/`agent_approval` 维护审批卡片状态，`approveAgent` 发送 `{type:'agent.approve', decision}`；新增 `listConvAgents` 拉取会话 Agent 昵称/头像色（缺失时回退 `Agent`）
+- feat(ui)：`ChatView` 渲染 Agent 审批卡片（工具、风险等级、参数摘要、批准/拒绝按钮与状态标签，终态只读展示）；`MessageBubble` 支持流式气泡「正在生成… / 生成中…」并在流式期间隐藏操作菜单
+- test：新增 3 个单测覆盖流式去重拼接与最终替换、审批创建/提交/终态/运行结束自动取消、invoke 级失败标记
+
+## [未发布-多端兼容与修复]
+
+- feat(e2ee)：适配主仓库 E2EE 默认开启（`conversations.e2ee_enabled` 默认 1 + 服务端托管会话密钥）——新增 `src/core/crypto/e2ee.ts`（与主仓库 `web/src/core/crypto/message.ts` 同口径：`enc1.` + base64url、AES-256-GCM、AAD `mc-e2ee|<convId>|<purpose>`）与 11 项单测；`useChat` 通过 `GET /api/e2ee/conversations/:id/key` 取托管密钥并缓存，发送前加密（文本/编辑/转发/重发/媒体全走同一入口，加密失败显示「加密失败，消息未发送」且保留草稿，绝不降级明文），入站/历史/增量密文异步解密回填，解密中与失败均有占位（不把 `enc1.` 当文本或媒体地址）；加密会话媒体地址上报 `protected-urls` 防 GC；处理 `e2ee_state` 帧切换开关；会话列表 `lastMessageType=encrypted` 显示「[加密消息]」
+- feat(agent)：适配主仓库 Agent 帧与消息——`message` 帧 `from.kind=agent` 保留 `senderAgentId/senderAgentName/senderAgentAvatarColor`，群聊/单聊按 Agent 身份展示昵称与头像；历史消息复用 `senderKind/senderAgent*` 字段；E2EE 端侧 Agent 信封（`{v:1,kind:"agent",agent,text}`）在解密后还原为 Agent 气泡；`agent_*` 流式帧当前安全忽略（不误当普通消息），`ws.test.ts` 对新增契约帧补断言
+- fix(auth)：扫码登录适配主仓库 `mc_qr_bind` 发起方绑定——`qrStart` 保存响应体 `bind` 并在每次 `qrStatus` body 回传，`http` 请求附带 `credentials: 'include'` 兼容浏览器 Cookie 路径，解决 Tauri WebView 跨站拿不到 Cookie 导致确认后恒返回 `expired` 的问题；修复 2FA 提交期间点「返回二维码登录」的竞态（校验 runId/票据后再落 token 与回调）、邮箱发码在途重复点击与卸载后定时器泄漏（新增 `sendingEmail` 并在异步返回后校验 disposed/runId/票据）、票据失效（400「登录会话已失效」）自动回到过期态引导重新生成、`method` 空串兜底为 `app`
+- fix(chat)：输入区 @ 候选的 Esc 不再冒泡到全局 Esc 误关上层弹层、候选打开时 Shift+Enter 正常换行、断线/加密失败保留草稿时一并保留已选 @ 成员；`ChatView` 全局 Esc 尊重 `defaultPrevented`；自定义消息渲染等解密完成后再向插件请求渲染
+- chore(contracts)：同步主仓库 2026-12-15 版 `contracts/ws-frames.json`（新增 `message_agent` / `e2ee_state` / `agent.*` / `agent_*.` 帧，SHA-256 `726df610…`）与指纹；修正 `ws.test.ts` 对 `message_agent`（键名≠`frame.type`）的断言并补新帧字段校验
+- docs：README 补充 E2EE/Agent 兼容、扫码 `bind` 与 2FA 流程、安全约定；`src/assets/main.css` 文档路径校准为 `docs/frontend/UI设计方案.md`
+
+## [未发布-UX 打磨]
+
+- feat(ux)：启动态——钥匙串令牌恢复完成前显示恢复占位，不再先闪一屏登录二维码、也不再提前发起 `qr/start`；版本升级提示改为布局内条幅，不再 fixed 遮挡会话头（`ChatView` 高度随父级 flex 自适应）
+- feat(ux)：输入区——中文输入法组合中的 Enter 不再误发送（`isComposing` 判定）；发送后保持输入焦点；输入框随内容自动增高（≤120px）；群聊 `@` 候选支持 ↑/↓ 选择、Enter 确认、Esc 关闭，并高亮当前项；录音期间显示实时计时条，上传期间显示「正在上传」
+- fix(chat)：发送成功后才清空当前会话草稿——此前输入框文字发送后仍残留（断线失败时保留原文可直接重试）
+- feat(ux)：消息编辑条打开即聚焦并全选，Enter 提交同样规避输入法组合；Esc 按「图片预览 → 转发 → 新建 → 搜索 → 收藏 → 插件抽屉 → 编辑条」顺序逐层关闭；空会话占位新增「新建会话」入口
+- feat(ux)：2FA 验证码输入自动聚焦、验证失败清空重试（避免重复消耗 5 次尝试）、二维码「重新生成」生成中禁用
+
+## [未发布-同步主仓库]
+
+- fix(auth)：扫码登录补齐两步验证第二因子——主仓库登录链路已强制 2FA，账号开启后 `qr/status` 的 `confirmed` 不再下发 token 而是 `{twofa:true, ticket, method}`（二维码票据同时作废），原实现只认 `token` 会一轮空转到过期；`useQrLogin` 新增 `twofa` 状态（停轮询、保存票据与方式）、`submitCode`（`POST /auth/2fa/verify`，服务端中文错误直显）与 `requestEmailCode`（`POST /auth/2fa/email-code`，60s 冷却倒计时），`QrLogin.vue` 增加验证码输入（6 位验证码 / 8 位恢复码）与邮箱发码按钮；`api.ts` 的 `QrStatus` 扩展 `twofa/ticket/method` 并新增 `twofaVerify`、`twofaEmailCode`
+- docs：同步主仓库项目树治理 Phase 1 的文档分域路径——`docs/UI设计方案.md` → `docs/frontend/`、`docs/客户端接入指南.md` → `docs/ops/`、`docs/后端需求规格.md` → `docs/backend/`、`docs/项目组架构与集成.md` → `docs/architecture/`；`AGENTS.md` 的 `proto.ts` 行号校准为 `241-434`
+- chore(契约)：核对 `contracts/ws-frames.json` 与主仓库副本一致（SHA-256 相同，无需变更）；主仓库新增的 `rest-samples.json` 目前无桌面端消费方，按主仓库 `contracts/README.md` 约定仅同步 WS 金样本
+- note(接口)：主仓库 `refactor/restful-members-ops`（群成员/运维/更新 RESTful 端点）尚未合并进 main，桌面端继续使用旧动作端点（deprecated 别名）；待主仓库合并后再跟进 `POST/PUT/DELETE/PATCH /conversations/:id/members[/:userId]`、`PUT .../owner`、`POST .../invite-links`
+
 ## [未发布-通话与插件]
 
 - feat(call)：一对一音视频通话（WebRTC，契约 §3.3.1）——`callLogic.ts` 纯逻辑（帧过滤 callId+角色+状态规则、ended 呈现决策、时长格式化，12 个单测与主仓库 logic.test.ts 同口径）+ `CallOverlay.vue` 自包含 Teleport 组件（来电弹窗/通话悬浮窗/本地预览/静音/摄像头开关/结束面板）；ICE 配置经 `/api/call/config`（带 Bearer）获取；`useChat` 增加 call.* 帧旁路与 `WsClient.onDisconnect` 钩子（断连立即清理通话态）；入口按钮按 `site.callEnabled` 显隐；`WsClient.send` 帧旁路新增 `addFrameListener` 多监听

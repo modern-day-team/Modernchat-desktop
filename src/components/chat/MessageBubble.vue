@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 
 import { useAttachment } from '../../composables/useAttachment'
+import { isEncrypted } from '../../core/crypto/e2ee'
 import { isUploadPath, type Message } from '../../core/network'
 import type { PanelDesc } from '../../core/plugin/types'
 import Avatar from './ChatAvatar.vue'
@@ -51,11 +52,12 @@ const fileName = computed(() => {
   return decodeURIComponent(p) || '文件'
 })
 
-/** 引用块展示文案：媒体类型给占位。 */
+/** 引用块展示文案：媒体类型给占位；E2EE 密文未解密时同样只显示占位，绝不露出 enc1. 串。 */
 const replyPreview = computed(() => {
   const r = props.message.replyTo
   if (!r) return ''
   if (r.isRecalled) return '原消息已撤回'
+  if (isEncrypted(r.content)) return '[加密消息]'
   const placeholders: Record<string, string> = {
     image: '[图片]',
     audio: '[语音]',
@@ -104,9 +106,9 @@ async function downloadFile() {
 
 <template>
   <div class="msg" :class="{ 'is-mine': mine }">
-    <Avatar v-if="!mine && convType === 2" :name="senderName" :size="28" />
+    <Avatar v-if="!mine && (convType === 2 || message.senderKind === 'agent')" :name="senderName" :size="28" />
     <div class="msg__stack">
-      <span v-if="!mine && convType === 2" class="msg__sender">{{ senderName }}</span>
+      <span v-if="!mine && (convType === 2 || message.senderKind === 'agent')" class="msg__sender">{{ senderName }}</span>
       <div
         class="msg__bubble"
         :class="{
@@ -126,6 +128,10 @@ async function downloadFile() {
 
         <!-- 撤回态 -->
         <span v-if="isRecalled" class="msg__recalled">消息已撤回</span>
+
+        <!-- E2EE 密文解密中 / 解密失败：不把密文当文本或媒体地址 -->
+        <span v-else-if="message.decryptFailed" class="msg__text">[无法解密的加密消息]</span>
+        <span v-else-if="message.decrypting" class="msg__text msg__decrypting">正在解密…</span>
 
         <!-- 插件自定义渲染（描述式 UI 白名单卡片） -->
         <span v-else-if="customPanel" class="msg__custom">
@@ -160,10 +166,11 @@ async function downloadFile() {
           <span class="msg__file-hint">点击下载</span>
         </button>
         <!-- 文本 -->
-        <span v-else class="msg__text">{{ message.content }}</span>
+        <span v-else class="msg__text">{{ message.content || (message.streaming ? '正在生成…' : '') }}</span>
 
         <span v-if="message.editedAt && !isRecalled" class="msg__edited">已编辑</span>
-        <span v-if="message.pending" class="msg__state">发送中…</span>
+        <span v-if="message.streaming" class="msg__state">生成中…</span>
+        <span v-else-if="message.pending" class="msg__state">发送中…</span>
         <button v-else-if="message.failed" type="button" class="msg__state is-failed" @click.stop="emit('resend')">
           发送失败，点击重发
         </button>
@@ -185,7 +192,7 @@ async function downloadFile() {
       </div>
 
       <!-- 操作菜单 -->
-      <div v-if="menuOpen && !isRecalled" class="msg__menu" @mouseleave="menuOpen = false">
+      <div v-if="menuOpen && !isRecalled && !message.streaming" class="msg__menu" @mouseleave="menuOpen = false">
         <button type="button" @click="onMenu('quote')">引用</button>
         <button
           v-if="message.msgType === 'text' && !isUploadPath(message.content)"
@@ -297,6 +304,11 @@ async function downloadFile() {
 
 .msg__text {
   white-space: pre-wrap;
+}
+
+.msg__decrypting {
+  opacity: 0.7;
+  font-style: italic;
 }
 
 .msg__img {
