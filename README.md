@@ -75,7 +75,7 @@ src-tauri/           Rust 侧（Tauri 2）
 
 ## 架构约定
 
-`core/network/http.ts` 只做传输（token + REST），业务 API 在 `core/network/api.ts`，扫码流程编排在 `hooks/useQrLogin.ts`，聊天状态机在 `hooks/useChat.ts`，组件只消费状态与事件。服务地址只在 `core/network/config.ts` 一处定义：API 根 `VITE_API_BASE`、二维码站点前缀 `VITE_QR_BASE`（默认同 API 根）。本仓库可脱离主仓库独立运行，联合时只走 REST / WS / JWT 契约。
+`core/network/http.ts` 只做传输（token + REST），业务 API 在 `core/network/api.ts`，扫码流程编排在 `hooks/useQrLogin.ts`，聊天状态机在 `hooks/useChat.ts`，组件只消费状态与事件。服务地址只在 `core/network/config.ts` 一处定义：开发默认 `http://localhost:8080`，生产构建默认官方站点 `https://newchat.modern-chat.top`；自部署 / 联调用 `VITE_API_BASE`、`VITE_QR_BASE` 覆盖（见 `.env.example`）。本仓库可脱离主仓库独立运行，联合时只走 REST / WS / JWT 契约。
 
 ## 安全约定
 
@@ -99,6 +99,6 @@ src-tauri/           Rust 侧（Tauri 2）
 - **接入契约**：先读主仓库 `docs/ops/客户端接入指南.md`（唯一真源）；`AGENTS.md` 是本地协作契约，不进远端。
 - **认证**：REST 一律 `Authorization: Bearer`（主仓库已按 `FRONTEND_URL` 开启 CORS，REST 不认 cookie）；token 存 Tauri 安全存储。桌面端走二维码登录：`/auth/qr/start` → 取响应体 `bind` → `/auth/qr/status` 轮询（body 带 `token + bind`）→ `pending` / `confirmed` / `expired`；账号开启 2FA 时 `confirmed` 不带 token 而返回 `{twofa:true, ticket, method}`，需继续 `/auth/2fa/verify {ticket, code}`（邮箱方式先 `/auth/2fa/email-code` 发码）才能落登录态；手机端 `/auth/qr/confirm` 确认。
 - **客户端标识**：REST 带 `X-Client-Platform: desktop` / `X-Client-Type: tauri` / `X-Client-Version`，WS 握手带同名 query；服务端据此在会话列表区分设备。
-- **实时链路**：WS `/ws?token=&platform=desktop&clientType=tauri&appVersion=...`；Origin 白名单（`FRONTEND_URL`）需加入 `http://localhost:1420`（dev）与 `https://tauri.localhost`（Windows 生产）/ `tauri://localhost`（macOS），否则握手被拒。收到 `kicked` 帧立即清 token 断线。
+- **实时链路**：WS `/ws?token=&platform=desktop&clientType=tauri&appVersion=...`；Origin 白名单（`FRONTEND_URL`，CORS 与 WS 共用）需加入 `http://localhost:1420`（dev）、`http://tauri.localhost`（Windows 生产默认；若 `tauri.conf.json` 开启 `useHttpsScheme: true` 则为 `https://tauri.localhost`）、`tauri://localhost`（macOS），否则 REST 预检被拒、WS 握手失败。收到 `kicked` 帧立即清 token 断线。
 - **会话与版本**：`GET/DELETE /api/me/sessions` 管理设备；启动请求 `/api/client/version` 提示升级（不阻断）。
 - **静态资源**：主仓库 `web/` 构建 `base: '/app/'`，桌面端若复用其代码需处理 base 路径与 API 绝对地址。

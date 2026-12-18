@@ -1,7 +1,7 @@
 // mcattach 协议：附件加载代理。
 //
 // 背景：`/uploads/**` 必须登录（Bearer 或同源 cookie）。Tauri WebView 的页面
-// Origin 是 https://tauri.localhost，与主站不同源，拿不到 mc_auth cookie；
+// Origin 默认是 http://tauri.localhost（useHttpsScheme=true 时为 https），与主站不同源，拿不到 mc_auth cookie；
 // `<img>`/`<audio>` 标签又无法自定义请求头带 Bearer。因此前端把附件地址写成
 // mcattach 协议 URL，本模块在 Rust 侧取出钥匙串里的 token 代为请求主站，
 // 把字节流回给 WebView。token 不进 URL、不进 WebView 网络栈。
