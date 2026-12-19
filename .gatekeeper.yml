@@ -1,0 +1,12 @@
+# 生成物/指纹副本不送审：真源在源码与契约 JSON，忽略可避免重复审查与浪费 diff 预算。
+ignore:
+  - "dist/**"
+  - "contracts/*.sha256"
+
+# Gatekeeper 策略：仅 critical 阻断，warning / info 只展示、不审批（与核心仓库一致）。
+policy:
+  block_on: [critical]
+  require_approval_on: []
+  max_risk: null
+  security_block: true
+  dependency_block: true

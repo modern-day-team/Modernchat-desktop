@@ -1,0 +1,165 @@
+@import "tailwindcss";
+
+/* ===== ModernChat Desktop 设计令牌 =====
+ * 与主仓库 docs/frontend/UI设计方案.md §3.0 跨端色板一致；插件通过 api.theme.apply
+ * 写入 --mc-* / --td-* 变量即可全局换肤。Tailwind 的语义色通过 @theme inline
+ * 直接映射到这些变量，亮暗主题随系统偏好自动切换。 */
+:root {
+  color-scheme: light;
+
+  --mc-brand: #0052d9;
+  --mc-brand-hover: #0043b8;
+  --mc-link: var(--mc-brand);
+
+  --mc-bg-page: #f7f8fa;
+  --mc-bg-container: #ffffff;
+  --mc-bg-raised: #f2f3f5;
+
+  --mc-text: #141821;
+  --mc-text-muted: #4b5464;
+  --mc-text-faint: #79818f;
+
+  --mc-hairline: rgba(15, 23, 42, 0.08);
+  --mc-danger: #d64949;
+  --mc-success: #2ba471;
+
+  --mc-fs-caption: 11px;
+  --mc-fs-sm: 12px;
+  --mc-fs-body: 13px;
+  --mc-fs-emphasis: 14px;
+  --mc-fs-title: 16px;
+  --mc-fs-heading: 20px;
+  --mc-fs-display: 26px;
+
+  --mc-radius-sm: 6px;
+  --mc-radius-md: 10px;
+  --mc-radius-lg: 14px;
+  --mc-radius-pill: 999px;
+
+  --mc-dur-instant: 120ms;
+  --mc-dur-base: 200ms;
+  --mc-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* shadcn/ui 语义令牌（统一指向 --mc-*，插件换肤可联动） */
+  --background: var(--mc-bg-page);
+  --foreground: var(--mc-text);
+  --card: var(--mc-bg-container);
+  --card-foreground: var(--mc-text);
+  --popover: var(--mc-bg-container);
+  --popover-foreground: var(--mc-text);
+  --primary: var(--mc-brand);
+  --primary-foreground: #ffffff;
+  --secondary: var(--mc-bg-raised);
+  --secondary-foreground: var(--mc-text);
+  --muted: var(--mc-bg-raised);
+  --muted-foreground: var(--mc-text-muted);
+  --accent: var(--mc-bg-raised);
+  --accent-foreground: var(--mc-text);
+  --destructive: var(--mc-danger);
+  --destructive-foreground: #ffffff;
+  --border: var(--mc-hairline);
+  --input: var(--mc-hairline);
+  --ring: var(--mc-brand);
+}
+
+:root[theme-mode="dark"],
+:root.dark {
+  color-scheme: dark;
+
+  --mc-brand: #7cb8ff;
+  --mc-brand-hover: #9ccaff;
+
+  --mc-bg-page: #101216;
+  --mc-bg-container: #1f2229;
+  --mc-bg-raised: #262a32;
+
+  --mc-text: #e9ecf2;
+  --mc-text-muted: #a8b0be;
+  --mc-text-faint: #7d8696;
+
+  --mc-hairline: rgba(255, 255, 255, 0.08);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([theme-mode="light"]) {
+    --mc-brand: #7cb8ff;
+    --mc-brand-hover: #9ccaff;
+
+    --mc-bg-page: #101216;
+    --mc-bg-container: #1f2229;
+    --mc-bg-raised: #262a32;
+
+    --mc-text: #e9ecf2;
+    --mc-text-muted: #a8b0be;
+    --mc-text-faint: #7d8696;
+
+    --mc-hairline: rgba(255, 255, 255, 0.08);
+  }
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --radius-sm: var(--mc-radius-sm);
+  --radius-md: var(--mc-radius-md);
+  --radius-lg: var(--mc-radius-lg);
+  --radius-xl: 18px;
+
+  --font-sans: "PingFang SC", "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans text-[13px] antialiased;
+    margin: 0;
+  }
+}
+
+@keyframes mc-ring {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

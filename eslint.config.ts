@@ -1,22 +1,20 @@
-import { globalIgnores } from 'eslint/config'
-import { defineConfigWithVueTs, vueTsConfigs } from '@vue/eslint-config-typescript'
-import pluginVue from 'eslint-plugin-vue'
-import pluginOxlint from 'eslint-plugin-oxlint'
-import skipFormatting from 'eslint-config-prettier/flat'
+import { globalIgnores } from "eslint/config";
+import tseslint from "typescript-eslint";
+import pluginOxlint from "eslint-plugin-oxlint";
+import skipFormatting from "eslint-config-prettier/flat";
 
-// 桌面端配置与主仓库 web 同体系（src 为 Vue 3 + TS 前端）。
-export default defineConfigWithVueTs(
+// 桌面端配置：React 19 + TS 前端（oxlint 负责 correctness，eslint 补 TS 规则）。
+export default tseslint.config(
   {
-    name: 'desktop/files-to-lint',
-    files: ['src/**/*.{vue,ts,mts,tsx}'],
+    name: "desktop/files-to-lint",
+    files: ["src/**/*.{ts,tsx,mts}"],
   },
 
-  globalIgnores(['**/dist/**', '**/src-tauri/target/**']),
+  globalIgnores(["**/dist/**", "**/src-tauri/target/**", "**/node_modules/**"]),
 
-  ...pluginVue.configs['flat/essential'],
-  vueTsConfigs.recommended,
+  tseslint.configs.recommended,
 
-  ...pluginOxlint.buildFromOxlintConfigFile('.oxlintrc.json'),
+  ...pluginOxlint.buildFromOxlintConfigFile(".oxlintrc.json"),
 
   skipFormatting,
-)
+);

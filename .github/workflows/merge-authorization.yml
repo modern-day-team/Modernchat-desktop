@@ -1,0 +1,56 @@
+# 合并授权：只有项目成员（同仓库 + DEVELOPERS 白名单）的 PR 才能进入 AI 审查与自动合并。
+# fork / 外部作者的 PR 直接失败，不审查、不自动合并。
+# job 名固定为 Merge Authorization，加入 main 规则集必过检查。
+name: Merge Authorization
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: merge-auth-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    name: Merge Authorization
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 仅允许项目成员的同仓库 PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          # 具备 write / admin 权限的项目成员；仓库变量 DEVELOPERS，逗号分隔
+          DEVELOPERS: ${{ vars.DEVELOPERS }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          [ -n "${PR_NUMBER:-}" ] || { echo "::error::缺少 PR 编号"; exit 1; }
+          [ -n "${DEVELOPERS:-}" ] || { echo "::error::未配置仓库变量 DEVELOPERS（逗号分隔的项目成员 GitHub 用户名）"; exit 1; }
+
+          # fork / 外部仓库的 PR 一律拒绝：不进入 AI 审查，也不允许自动合并。
+          if [ "${HEAD_REPO:-}" != "$repo" ]; then
+            echo "::error::外部 fork PR 不允许自动审查或合并，仅项目成员的同仓库分支可提交"
+            exit 1
+          fi
+
+          author=$(gh pr view "$PR_NUMBER" --repo "$repo" --json author --jq '.author.login')
+          norm_devs=$(printf '%s' "$DEVELOPERS" \
+            | tr ',' '\n' \
+            | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' \
+            | tr '[:upper:]' '[:lower:]' \
+            | paste -sd, -)
+          author_lc=$(printf '%s' "$author" | tr '[:upper:]' '[:lower:]')
+          if printf ',%s,' "$norm_devs" | grep -Fq ",${author_lc},"; then
+            echo "作者 ${author} 是项目成员，允许 AI 审查并在门禁通过后自动合并"
+            exit 0
+          fi
+          echo "::error::作者 ${author} 不在 DEVELOPERS 项目成员白名单，禁止自动审查/合并"
+          exit 1

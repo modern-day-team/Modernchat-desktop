@@ -7,30 +7,55 @@ import type { Plugin } from '../plugin/types'
 export interface QrStart {
   token: string
   expiresAt: string
+  /** 发起方绑定令牌：浏览器也可走 mc_qr_bind Cookie，Tauri/原生端必须在 status body 回传。 */
+  bind?: string
 }
+
+/** 第二因子方式（与主仓库 user.TwofaMethod 对齐：app = 验证器，email = 邮箱码）。 */
+export type TwofaMethod = 'app' | 'email'
 
 export interface QrStatus {
   status: 'pending' | 'confirmed' | 'expired'
   token?: string
   user?: unknown
+  /** 账号开启 2FA 时：confirmed 不带 token，改为下发一次性票据与验证方式。 */
+  twofa?: boolean
+  ticket?: string
+  method?: TwofaMethod
 }
 
-/** 发起扫码会话（公开接口）。票据仅存 body，不进 URL/日志。 */
+/** 发起扫码会话（公开接口）。票据与 bind 仅存 body，不进 URL/日志。 */
 export function qrStart() {
   return request<QrStart>('/auth/qr/start', { method: 'POST' })
 }
 
-/** 轮询扫码结果（2.5s 一次，confirmed 一次性消费）。 */
-export function qrStatus(ticket: string) {
+/** 轮询扫码结果（2.5s 一次，confirmed 一次性消费）；原生端需回传 start 返回的 bind。 */
+export function qrStatus(ticket: string, bind?: string) {
   return request<QrStatus>('/auth/qr/status', {
     method: 'POST',
-    body: JSON.stringify({ token: ticket }),
+    body: JSON.stringify(bind ? { token: ticket, bind } : { token: ticket }),
   })
 }
 
 /** 二维码内容：手机端扫此链接后提取票据并调用 confirm。 */
 export function qrPayload(ticket: string) {
   return `${QR_BASE.replace(/\/$/, '')}/app/qr/${ticket}`
+}
+
+/** 扫码登录的第二因子：票据 5 分钟、最多 5 次；6 位 = TOTP/邮箱码，8 位十六进制 = 恢复码。 */
+export function twofaVerify(ticket: string, code: string) {
+  return request<{ token: string; user: unknown }>('/auth/2fa/verify', {
+    method: 'POST',
+    body: JSON.stringify({ ticket, code }),
+  })
+}
+
+/** 登录期邮箱验证码（仅 method=email）：60s 冷却，冷却期内仍返回剩余秒数。 */
+export function twofaEmailCode(ticket: string) {
+  return request<{ ok: boolean; cooldownSeconds: number }>('/auth/2fa/email-code', {
+    method: 'POST',
+    body: JSON.stringify({ ticket }),
+  })
 }
 
 // ---- 当前用户 ----
@@ -148,6 +173,17 @@ export interface Message {
   mentions?: number[]
   /** 转发来的消息 */
   forwarded?: boolean
+  /** 发送者类型：Agent 消息（from.kind=agent / 历史消息 senderKind）不再按 senderId=0 的普通用户展示 */
+  senderKind?: 'user' | 'agent'
+  senderAgentId?: number
+  senderAgentName?: string
+  senderAgentAvatarColor?: string
+  /** E2EE 密文异步解密中 / 解密失败（渲染占位，不把密文当明文或媒体地址） */
+  decrypting?: boolean
+  decryptFailed?: boolean
+  /** Agent 流式气泡（agent_start/delta/end 驱动，最终 message 帧到达后替换为正式消息） */
+  streaming?: boolean
+  agentRunId?: number
   reactions?: ReactionView[]
   pending?: boolean
   failed?: boolean
@@ -371,6 +407,57 @@ export function addFavorite(messageId: number) {
 
 export function removeFavorite(messageId: number) {
   return request<{ ok: boolean }>(`/messages/${messageId}/favorite`, { method: 'DELETE' })
+}
+
+// ---- E2EE（默认开启；服务端托管会话密钥）----
+
+export interface E2eeConvKeyInfo {
+  enabled: boolean
+  /** 服务端托管的会话密钥（base64url 32 字节），enabled 时由服务端解封/生成并下发 */
+  key?: string
+  found?: boolean
+  fromPublicKey?: string
+  wrappedKey?: string
+}
+
+/** 取当前会话的 E2EE 开关与托管会话密钥（会话成员）。 */
+export function getE2eeConvKey(convId: number) {
+  return request<E2eeConvKeyInfo>(`/e2ee/conversations/${convId}/key`)
+}
+
+/** 上报加密会话引用的 /uploads 附件地址，防止孤儿文件 GC 误删。 */
+export function addE2eeProtectedUrls(convId: number, urls: string[]) {
+  return request<{ ok: boolean }>(`/e2ee/conversations/${convId}/protected-urls`, {
+    method: 'PUT',
+    body: JSON.stringify({ urls }),
+  })
+}
+
+// ---- Agent（会话内 Agent 列表与审批卡片）----
+
+export interface AgentBrief {
+  id: number
+  name: string
+  avatarColor?: string
+}
+
+/** 会话绑定的启用 Agent 列表（流式气泡展示昵称/头像色用）。 */
+export function listConvAgents(convId: number) {
+  return request<AgentBrief[]>(`/conversations/${convId}/agents`)
+}
+
+export type AgentApprovalStatus = 'pending' | 'approved' | 'rejected' | 'timeout' | 'canceled'
+
+/** 审批卡片状态（不落消息表，由 agent_tool_call / agent_approval 驱动）。 */
+export interface AgentApprovalState {
+  approvalId: number
+  runId: number
+  convId: number
+  tool: string
+  risk: string
+  argsSummary: string
+  status: AgentApprovalStatus
+  expiresAt?: string
 }
 
 // ---- 版本协商 ----
