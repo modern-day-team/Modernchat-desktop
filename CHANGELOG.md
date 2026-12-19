@@ -4,7 +4,7 @@
 
 - feat(e2ee)：对齐核心 #181–#184 的瞬时解密重试与 pending 口径——`decryptInto` 先显示「正在解密…」，再对取钥+解密整体做短退避重试（`E2EE_DECRYPT_BACKOFF_MS=[100,250,450,650]`，即最多 5 次），全部失败才落「无法解密」占位；`core/crypto/e2ee.ts` 新增可复用的 `decryptWithRetry` 并补 3 个单测。
 - ci：补齐与核心一致的工程治理（`AI PR Review` Gatekeeper / sensenova-6.9-flash、`Merge Authorization`、`Delete Merged Branch` 工作流，`.gatekeeper.yml` 与代码审查规则），README 记录需管理员配置的 `DEVELOPERS` 变量与 `SENSENOVA_API_KEY` 密钥。
-- ci：Gatekeeper 从 `0.9.2` 升到 `0.9.3`。0.9.3 移除了本地 access key 软锁（`gatekeeper/auth.py` 已删除，源码不再校验 `GATEKEEPER_ACCESS_KEY`，退出码 `3` 随之取消），工作流删除「检查访问 Key」步骤与对应 secret，门禁凭据只剩模型 key 与 `GITHUB_TOKEN`；`--ci --fail-closed --json` 的阻断口径不变。审查 job 超时从 20 分钟放宽到 30 分钟（0.9.3 双遍 + 3 票校验在大 PR 上实测 17 分钟以上，临界超时会被取消并 fail-closed）。
+- ci：Gatekeeper 从 `0.9.2` 升到 `0.9.3`。0.9.3 移除了本地 access key 软锁（`gatekeeper/auth.py` 已删除，源码不再校验 `GATEKEEPER_ACCESS_KEY`，退出码 `3` 随之取消），工作流删除「检查访问 Key」步骤与对应 secret，门禁凭据只剩模型 key 与 `GITHUB_TOKEN`；`--ci --fail-closed --json` 的阻断口径不变。审查 job 超时从 20 分钟放宽到 45 分钟、模型单次请求超时从 300s 放宽到 600s（0.9.3 双遍 + 3 票校验在大 PR 上实测 17 分钟以上，上游变慢时单次调用就会打满 300s，被取消或 ReadTimeout 都等于 fail-closed 误伤无 critical 的 PR）。
 - fix(e2ee)：修复「取钥失败静默降级明文」——`ensureE2eeKey` 改为三态（`true` 就绪 / `false` 服务端确认未开启 / `null` 取钥失败或开启但无密钥），失败不再写 `e2eeKnown`；`wireContent` 只在 `e2eeKnown === false` 时放行明文，其余未知态一律走「加密失败」不发送并保留草稿。补 1 个取钥网络失败的回归用例。
 - fix(web)：转发时拒绝仍在解密 / 解密失败的密文消息（原 `isEncrypted` 快捷路径会把源会话 `enc1.` 信封原样发往目标会话，目标端因 AAD 不符必然「无法解密」）。
 - fix(web)：会话列表未读徽章恢复「被 @ 未读」与普通未读的视觉区分（迁移后三元两侧同为 `destructive`，@ 高亮丢失）。

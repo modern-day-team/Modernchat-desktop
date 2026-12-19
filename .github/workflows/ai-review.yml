@@ -27,8 +27,9 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     # 0.9.3 的双遍审查 + 3 票校验在大 PR（60+ 文件、70 万字符 prompt）上实测 17 分钟以上，
-    # 留到 30 分钟避免临界超时被取消（取消等于 fail-closed，会误伤无 critical 的 PR）。
-    timeout-minutes: 30
+    # 遇到上游变慢时单次调用就可能吃满 600s 超时再重试；留到 45 分钟避免 job 被取消
+    # （取消同样等于 fail-closed，会误伤无 critical 的 PR）。
+    timeout-minutes: 45
     steps:
       - name: 安装 Python 3.12
         # Gatekeeper 要求 Python >= 3.12，显式固定版本避免 runner 镜像升级把默认解释器换掉。
@@ -50,8 +51,10 @@ jobs:
           GATEKEEPER_LLM_BASE_URL: "https://token.sensenova.cn/v1"
           GATEKEEPER_LLM_MODEL: "sensenova-6.9-flash"
           GATEKEEPER_LLM_API_KEY: ${{ secrets.SENSENOVA_API_KEY }}
-          # 单次请求超时 300s（SDK 默认重试 2 次，仍在 30 分钟 job 上限内）；SenseNova 接受 reasoning_effort=low。
-          GATEKEEPER_LLM_EXTRA: '{"reasoning_effort":"low","timeout":300}'
+          # 单次请求超时 600s：SenseNova 在 70 万字符级 prompt 上偶发 >300s 才吐首字节，
+          # 300s 会把一次正常但偏慢的审查判成 ReadTimeout（exit 2，fail-closed 挡合并）。
+          # SDK 默认重试 2 次，仍在 45 分钟 job 上限内；SenseNova 接受 reasoning_effort=low。
+          GATEKEEPER_LLM_EXTRA: '{"reasoning_effort":"low","timeout":600}'
           # 不注入变更文件全文，减少大 PR 的输入体积。
           GATEKEEPER_FILE_CONTEXT: "0"
           # 第二遍专项审查对所有 PR 开启（不设 DEEP_REVIEW_PATHS 即不做路径过滤），
