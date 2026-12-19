@@ -226,6 +226,22 @@ describe('useChat store', () => {
     expect(chat.getSnapshot().lastError).toContain('加密失败')
   })
 
+  it('E2EE 取钥瞬时失败（网络错误）时不降级明文发送', async () => {
+    vi.useRealTimers()
+    // 取钥接口失败不等于会话未开启 E2EE：必须按「加密失败」处理，而不是回退明文。
+    vi.mocked(getE2eeConvKey).mockRejectedValue(new Error('network error'))
+    const chat = createChatStore(() => undefined)
+    await chat.openConversation(1)
+    const ws = hoisted.ws!
+    ws.send.mockReturnValue(true)
+    chat.saveDraft(1, '不能泄露')
+    await chat.sendText('不能泄露')
+
+    expect(ws.send).not.toHaveBeenCalled()
+    expect(chat.draftOf(1)).toBe('不能泄露')
+    expect(chat.getSnapshot().lastError).toContain('加密失败')
+  })
+
   it('E2EE 入站密文异步解密，e2ee_state 帧更新开关', async () => {
     vi.useRealTimers()
     const ck = new Uint8Array(32).map((_, i) => i + 3)

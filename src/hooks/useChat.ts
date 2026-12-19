@@ -273,9 +273,10 @@ export function createChatStore(
   const e2eeReported = new Set<string>();
   const e2eeKeys = new Map<number, Uint8Array>();
   const e2eeKnown = new Map<number, boolean>();
-  const e2eeKeyFlights = new Map<number, Promise<boolean>>();
+  const e2eeKeyFlights = new Map<number, Promise<boolean | null>>();
 
-  async function ensureE2eeKey(convId: number): Promise<boolean> {
+  /** 取会话密钥：true=密钥就绪；false=服务端确认该会话未开启 E2EE；null=取钥失败（未知态）。 */
+  async function ensureE2eeKey(convId: number): Promise<boolean | null> {
     if (e2eeKeys.has(convId)) return true;
     if (e2eeKnown.get(convId) === false) return false;
     const inflight = e2eeKeyFlights.get(convId);
@@ -284,11 +285,15 @@ export function createChatStore(
       try {
         const info = await getE2eeConvKey(convId);
         e2eeKnown.set(convId, info.enabled);
-        if (!info.enabled || !info.key) return false;
+        // 服务端确认未开启：允许明文。
+        if (!info.enabled) return false;
+        // 已确认开启但没拿到密钥：属未知态，按加密失败处理，绝不能发明文。
+        if (!info.key) return null;
         e2eeKeys.set(convId, parseConversationKey(info.key));
         return true;
       } catch {
-        return false;
+        // 网络错误 / 5xx 不代表会话未开启 E2EE：不写 e2eeKnown，返回 null 让调用方按未知态处理。
+        return null;
       } finally {
         e2eeKeyFlights.delete(convId);
       }
@@ -305,13 +310,12 @@ export function createChatStore(
   ): Promise<string | null> {
     if (isEncrypted(content)) return content;
     const ok = await ensureE2eeKey(convId);
-    const known = e2eeKnown.get(convId);
-    if (ok && known !== false) {
-      const key = e2eeKeys.get(convId);
-      if (key) return encryptContent(content, key, convId, purpose);
-    }
-    if (known === true) return null;
-    return content;
+    // 只有服务端确认「未开启 E2EE」才允许明文；取钥失败 / 开启但无密钥属未知态，按加密失败处理。
+    if (e2eeKnown.get(convId) === false) return content;
+    if (!ok) return null;
+    const key = e2eeKeys.get(convId);
+    if (!key) return null;
+    return encryptContent(content, key, convId, purpose);
   }
 
   function reportProtectedUrl(convId: number, url: string) {
@@ -986,6 +990,12 @@ export function createChatStore(
   /** 转发消息到目标会话（按目标会话的 E2EE 状态重新加密，不照搬源会话密文）。 */
   async function forwardMessage(targetConvId: number, m: Message): Promise<boolean> {
     if (!m.content || m.isRecalled || targetConvId === m.conversationId) return false;
+    // 还在解密 / 解密失败的密文消息，content 仍是源会话的 enc1. 信封：
+    // wireContent 的 isEncrypted 快捷路径会原样放行，目标端因 AAD 不符必然解密失败，这里直接拒绝。
+    if (m.decrypting || m.decryptFailed || isEncrypted(m.content)) {
+      showError("消息尚未解密，无法转发");
+      return false;
+    }
     const wire = await wireContent(targetConvId, m.content, "msg");
     if (wire === null) {
       showError("加密失败，消息未发送");

@@ -217,8 +217,12 @@ export default function ConvList({
                       <span className="size-2 shrink-0 rounded-full bg-muted-foreground" />
                     ) : (
                       <Badge
-                        variant={c.mentionUnread ? "destructive" : "destructive"}
-                        className="h-4 min-w-[18px] justify-center px-1.5 text-[10px] tabular-nums"
+                        variant={c.mentionUnread ? "destructive" : "secondary"}
+                        className={cn(
+                          "h-4 min-w-[18px] justify-center px-1.5 text-[10px] tabular-nums",
+                          // 被 @ 的未读用 destructive（红）区分普通未读（灰），与迁移前 is-mention 语义对齐。
+                          !c.mentionUnread && "bg-muted-foreground/70 text-background",
+                        )}
                       >
                         {c.unreadCount > 99 ? "99+" : c.unreadCount}
                       </Badge>
