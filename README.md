@@ -89,13 +89,13 @@ src-tauri/           Rust 侧（Tauri 2）
 
 开启自动合并前，仓库管理员需在 **Settings → Secrets and variables → Actions** 配置（值与核心仓库一致，密钥不进仓库文件）：
 
-| 类型 | 名称 | 用途 |
+| 类型 | 名称 | 状态 / 用途 |
 |---|---|---|
-| Variable | `DEVELOPERS` | 逗号分隔的项目成员 GitHub 用户名；不在白名单的 PR 会被合并授权门禁拒绝 |
-| Secret | `GATEKEEPER_ACCESS_KEY` | Gatekeeper CLI 访问 Key，缺失时 AI 审查直接失败（fail-closed） |
-| Secret | `SENSENOVA_API_KEY` | SenseNova 模型 Key，用于 PR 差异审查 |
+| Variable | `DEVELOPERS` | ✅ 已配置：`Sun-Si-Cheng,Philia093-Cyrene`（逗号分隔的项目成员 GitHub 用户名） |
+| Secret | `GATEKEEPER_ACCESS_KEY` | ❌ 待配置：Gatekeeper CLI 访问 Key，缺失时 AI 审查直接失败（fail-closed） |
+| Secret | `SENSENOVA_API_KEY` | ❌ 待配置：SenseNova 模型 Key，用于 PR 差异审查 |
 
-参考核心仓库当前值：`DEVELOPERS=Sun-Si-Cheng,Philia093-Cyrene`。审查规则文件在 `docs/collaboration/代码审查技能.md`，门禁策略在 `.gatekeeper.yml`（仅 `critical` 阻断，生成物与指纹副本不送审）。合并后分支清理由 `delete-merged-branch.yml` 处理。
+审查规则文件在 `docs/collaboration/代码审查技能.md`，门禁策略在 `.gatekeeper.yml`（仅 `critical` 阻断，生成物与指纹副本不送审）。合并后分支清理由 `delete-merged-branch.yml` 处理。PR #4 的 `web` / `rust` / `Merge Authorization` 已全绿，只剩 `Gatekeeper` 因缺上述 secret 失败；补齐后重跑失败 job 即可。secret 值不能通过 GitHub API 读取，需由管理员从核心仓库的对应 secret 复制。
 
 ## 发布
 
