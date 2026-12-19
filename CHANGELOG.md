@@ -3,7 +3,8 @@
 ## [未发布-三端同步]
 
 - feat(e2ee)：对齐核心 #181–#184 的瞬时解密重试与 pending 口径——`decryptInto` 先显示「正在解密…」，再对取钥+解密整体做短退避重试（`E2EE_DECRYPT_BACKOFF_MS=[100,250,450,650]`，即最多 5 次），全部失败才落「无法解密」占位；`core/crypto/e2ee.ts` 新增可复用的 `decryptWithRetry` 并补 3 个单测。
-- ci：补齐与核心一致的工程治理（`AI PR Review` Gatekeeper 0.9.2 / sensenova-6.9-flash、`Merge Authorization`、`Delete Merged Branch` 工作流，`.gatekeeper.yml` 与代码审查规则），README 记录需管理员配置的 `DEVELOPERS` 变量与 `GATEKEEPER_ACCESS_KEY` / `SENSENOVA_API_KEY` 密钥。
+- ci：补齐与核心一致的工程治理（`AI PR Review` Gatekeeper / sensenova-6.9-flash、`Merge Authorization`、`Delete Merged Branch` 工作流，`.gatekeeper.yml` 与代码审查规则），README 记录需管理员配置的 `DEVELOPERS` 变量与 `SENSENOVA_API_KEY` 密钥。
+- ci：Gatekeeper 从 `0.9.2` 升到 `0.9.3`。0.9.3 移除了本地 access key 软锁（`gatekeeper/auth.py` 已删除，源码不再校验 `GATEKEEPER_ACCESS_KEY`，退出码 `3` 随之取消），工作流删除「检查访问 Key」步骤与对应 secret，门禁凭据只剩模型 key 与 `GITHUB_TOKEN`；`--ci --fail-closed --json` 的阻断口径不变。
 
 ## [未发布-React + shadcn/ui 迁移]
 

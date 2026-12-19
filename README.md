@@ -92,10 +92,11 @@ src-tauri/           Rust 侧（Tauri 2）
 | 类型 | 名称 | 状态 / 用途 |
 |---|---|---|
 | Variable | `DEVELOPERS` | ✅ 已配置：`Sun-Si-Cheng,Philia093-Cyrene`（逗号分隔的项目成员 GitHub 用户名） |
-| Secret | `GATEKEEPER_ACCESS_KEY` | ❌ 待配置：Gatekeeper CLI 访问 Key，缺失时 AI 审查直接失败（fail-closed） |
-| Secret | `SENSENOVA_API_KEY` | ❌ 待配置：SenseNova 模型 Key，用于 PR 差异审查 |
+| Secret | `SENSENOVA_API_KEY` | ✅ 已配置：SenseNova 模型 Key，用于 PR 差异审查 |
 
-审查规则文件在 `docs/collaboration/代码审查技能.md`，门禁策略在 `.gatekeeper.yml`（仅 `critical` 阻断，生成物与指纹副本不送审）。合并后分支清理由 `delete-merged-branch.yml` 处理。PR #4 的 `web` / `rust` / `Merge Authorization` 已全绿，只剩 `Gatekeeper` 因缺上述 secret 失败；补齐后重跑失败 job 即可。secret 值不能通过 GitHub API 读取，需由管理员从核心仓库的对应 secret 复制。
+Gatekeeper 固定 `0.9.3`。该版本已移除本地 access key 软锁（源码不再做 `GATEKEEPER_ACCESS_KEY` 校验），因此**不需要**配置 `GATEKEEPER_ACCESS_KEY`；门禁凭据只剩模型 key（`SENSENOVA_API_KEY`）与工作流自带的 `GITHUB_TOKEN`。
+
+审查规则文件在 `docs/collaboration/代码审查技能.md`，门禁策略在 `.gatekeeper.yml`（仅 `critical` 阻断，生成物与指纹副本不送审）。合并后分支清理由 `delete-merged-branch.yml` 处理。
 
 ## 发布
 
