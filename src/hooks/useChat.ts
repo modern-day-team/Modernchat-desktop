@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   decodeAgentEnvelope,
   decryptContent,
+  decryptWithRetry,
   encryptContent,
   isEncrypted,
   parseConversationKey,
@@ -325,15 +326,24 @@ export function createChatStore(
     if (!current) return;
     const convId = current.conversationId;
     const msgType = current.msgType;
+    // 先显示「正在解密…」占位，再对取钥/解密整体做短退避重试；
+    // 全部失败才落「无法解密」占位（与主仓库 #181-#184 同口径）。
     patchMessage(key, { decrypting: true, decryptFailed: false });
-    try {
+    const plain = await decryptWithRetry(async () => {
       const ok = await ensureE2eeKey(convId);
       const ekey = e2eeKeys.get(convId);
-      if (!ok || !ekey) {
-        patchMessage(key, { decrypting: false, decryptFailed: true });
-        return;
+      if (!ok || !ekey) return null;
+      try {
+        return await decryptContent(raw, ekey, convId, purpose);
+      } catch {
+        return null;
       }
-      const plain = await decryptContent(raw, ekey, convId, purpose);
+    });
+    if (plain === null) {
+      patchMessage(key, { decrypting: false, decryptFailed: true });
+      return;
+    }
+    try {
       const target = findMessage(key);
       if (!target) return;
       const env = decodeAgentEnvelope(plain);

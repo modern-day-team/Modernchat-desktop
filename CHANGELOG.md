@@ -1,5 +1,10 @@
 # 更新日志
 
+## [未发布-三端同步]
+
+- feat(e2ee)：对齐核心 #181–#184 的瞬时解密重试与 pending 口径——`decryptInto` 先显示「正在解密…」，再对取钥+解密整体做短退避重试（`E2EE_DECRYPT_BACKOFF_MS=[100,250,450,650]`，即最多 5 次），全部失败才落「无法解密」占位；`core/crypto/e2ee.ts` 新增可复用的 `decryptWithRetry` 并补 3 个单测。
+- ci：补齐与核心一致的工程治理（`AI PR Review` Gatekeeper 0.9.2 / sensenova-6.9-flash、`Merge Authorization`、`Delete Merged Branch` 工作流，`.gatekeeper.yml` 与代码审查规则），README 记录需管理员配置的 `DEVELOPERS` 变量与 `GATEKEEPER_ACCESS_KEY` / `SENSENOVA_API_KEY` 密钥。
+
 ## [未发布-React + shadcn/ui 迁移]
 
 - refactor(web)：桌面端前端由 Vue 3 全面迁移为 **React 19 + Tailwind CSS 4 + shadcn/ui（Radix UI 原语）**，移除 `vue`、`@vitejs/plugin-vue`、`vue-tsc`、`eslint-plugin-vue` 等依赖；新增 `react` / `react-dom`、`@vitejs/plugin-react`、Tailwind v4、Radix 组件、`lucide-react`、`class-variance-authority` / `clsx` / `tailwind-merge`，并配置 `components.json` 与 `@/` 别名

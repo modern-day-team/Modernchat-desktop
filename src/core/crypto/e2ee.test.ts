@@ -8,6 +8,8 @@ import {
   decryptContent,
   ENC_PREFIX,
   encryptContent,
+  decryptWithRetry,
+  E2EE_DECRYPT_BACKOFF_MS,
   isEncrypted,
   parseConversationKey,
   utf8Decode,
@@ -91,5 +93,31 @@ describe('端侧 Agent 信封解码', () => {
     expect(decodeAgentEnvelope('{broken')).toBeNull()
     expect(decodeAgentEnvelope('{"v":1,"kind":"agent"}')).toBeNull()
     expect(decodeAgentEnvelope('{"v":1,"kind":"agent","agent":{"name":"a"},"text":1}')).toBeNull()
+  })
+})
+
+describe('decryptWithRetry（与主仓库 #181-#184 同口径）', () => {
+  it('退避常量与主仓库当前 DECRYPT_RETRY_DELAYS 一致', () => {
+    expect(E2EE_DECRYPT_BACKOFF_MS).toEqual([100, 250, 450, 650])
+  })
+
+  it('首次失败后重试成功', async () => {
+    let calls = 0
+    const result = await decryptWithRetry(async () => {
+      calls += 1
+      return calls >= 2 ? 'plain' : null
+    }, [0])
+    expect(result).toBe('plain')
+    expect(calls).toBe(2)
+  })
+
+  it('抛错也计入重试，全部失败返回 null', async () => {
+    let calls = 0
+    const result = await decryptWithRetry(async () => {
+      calls += 1
+      throw new Error('transient')
+    }, [0, 0])
+    expect(result).toBeNull()
+    expect(calls).toBe(3)
   })
 })

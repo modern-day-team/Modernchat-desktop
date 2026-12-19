@@ -129,6 +129,34 @@ export async function decryptContent(
   return utf8Decode(new Uint8Array(plain))
 }
 
+/**
+ * 瞬时解密失败重试（与主仓库 web/src/stores/e2ee.ts #181-#184 同口径）。
+ *
+ * 会话密钥拉取 / 账号解锁可能比消息到达晚几毫秒，首次失败不代表真失败。
+ * 最多 5 次尝试，间隔 100/250/450/650ms（与主仓库当前 DECRYPT_RETRY_DELAYS 一致）；
+ * 全部失败才返回 null，由调用方显示「无法解密的加密消息」占位
+ * （绝不把密文当明文/媒体地址）。
+ */
+export const E2EE_DECRYPT_BACKOFF_MS = [100, 250, 450, 650] as const
+
+export async function decryptWithRetry<T>(
+  attempt: () => Promise<T | null>,
+  backoffMs: readonly number[] = E2EE_DECRYPT_BACKOFF_MS,
+): Promise<T | null> {
+  for (let i = 0; i <= backoffMs.length; i++) {
+    try {
+      const result = await attempt()
+      if (result != null) return result
+    } catch {
+      // 瞬时取钥 / 解密失败：退避后重试。
+    }
+    if (i < backoffMs.length) {
+      await new Promise<void>((resolve) => setTimeout(resolve, backoffMs[i]))
+    }
+  }
+  return null
+}
+
 /** 端侧 Agent 信封：E2EE 会话里客户端本地解密后得到 `{v:1,kind:"agent",agent,text}`。 */
 export interface AgentEnvelope {
   v: 1

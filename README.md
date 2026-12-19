@@ -83,6 +83,20 @@ src-tauri/           Rust 侧（Tauri 2）
 - 扫码登录票据经 POST body 轮询，不进 URL；二维码载荷里的票据 5 分钟一次性，服务端首轮询即消费。**发起方绑定**：`qr/start` 响应体的 `bind`（与浏览器 HttpOnly Cookie 二选一校验）随每次 `qr/status` 请求 body 回传，桌面端跨站拿不到 Cookie 时仍能完成确认，缺失/不匹配会被服务端作废为 `expired`。
 - **E2EE**：会话密钥只存在内存（来自服务端托管的 `key`），不落本地存储；加密失败绝不降级明文发送；解密失败只显示占位。
 
+## 工程治理与自动合并
+
+本仓库与核心项目 `Modernchat-new` 采用同一套门禁：`CI`（web + rust）、`AI PR Review`（Gatekeeper，仅 critical 阻断）、`Merge Authorization`（仅同仓库项目成员 PR）与审查通过后的 `Auto Merge`（Squash）。`main` 受保护，改动走短生命周期分支 + PR；AI 只做到推分支 + 开 PR + 贴自检结果，不手动 approve / merge。
+
+开启自动合并前，仓库管理员需在 **Settings → Secrets and variables → Actions** 配置（值与核心仓库一致，密钥不进仓库文件）：
+
+| 类型 | 名称 | 用途 |
+|---|---|---|
+| Variable | `DEVELOPERS` | 逗号分隔的项目成员 GitHub 用户名；不在白名单的 PR 会被合并授权门禁拒绝 |
+| Secret | `GATEKEEPER_ACCESS_KEY` | Gatekeeper CLI 访问 Key，缺失时 AI 审查直接失败（fail-closed） |
+| Secret | `SENSENOVA_API_KEY` | SenseNova 模型 Key，用于 PR 差异审查 |
+
+参考核心仓库当前值：`DEVELOPERS=Sun-Si-Cheng,Philia093-Cyrene`。审查规则文件在 `docs/collaboration/代码审查技能.md`，门禁策略在 `.gatekeeper.yml`（仅 `critical` 阻断，生成物与指纹副本不送审）。合并后分支清理由 `delete-merged-branch.yml` 处理。
+
 ## 发布
 
 `v*` tag 或手动触发 `.github/workflows/release.yml`，Windows/macOS 都要求签名 secret，缺失则失败，不会产出 unsigned 包：
